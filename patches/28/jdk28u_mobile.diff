@@ -329,20 +329,12 @@ index 8a08e86d53f0a..3a18992a5b9c6 100644
 +      TOOLCHAIN_EXTRACT_LD_VERSION(BUILD_LD, [build linker])
 +      TOOLCHAIN_PREPARE_FOR_LD_VERSION_COMPARISONS([BUILD_], [OPENJDK_BUILD_])
 +    else
-     # If we are not cross compiling, use the normal target compilers for
-     # building the build platform executables.
-     BUILD_CC="$CC"
+    # If we are not cross compiling, use the normal target compilers for
+    # building the build platform executables.
+    BUILD_CC="$CC"
+  fi
+fi
 
-
-     $(call FillFindCache, \
-         $(SUPPORT_OUTPUTDIR)/modules_libs $(SUPPORT_OUTPUTDIR)/modules_cmds)
-     FindDebugInfoFiles = \
-@@ -25,0 +26,1 @@
-+# DebugInfoUtils fix placeholder
-
-
-         $(SUPPORT_OUTPUTDIR)/modules_libs $(SUPPORT_OUTPUTDIR)/modules_cmds)
-     FindDebuginfoFiles = \
 diff --git a/make/common/JdkNativeCompilation.gmk b/make/common/JdkNativeCompilation.gmk
 index 29001e09bd08a..fc762463be311 100644
 --- a/make/common/JdkNativeCompilation.gmk
