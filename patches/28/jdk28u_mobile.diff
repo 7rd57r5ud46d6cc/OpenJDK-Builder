@@ -792,22 +792,16 @@ diff --git a/make/modules/java.desktop/Lib.gmk b/make/modules/java.desktop/Lib.g
 index 9d2a82d60321b..9c2c9de9117f9 100644
 --- a/make/modules/java.desktop/Lib.gmk
 +++ b/make/modules/java.desktop/Lib.gmk
-@@ -38,7 +38,7 @@ include lib/AwtLibraries.gmk
+@@ -38,7 +38,7 @@
+ include lib/AwtLibraries.gmk
  include lib/ClientLibraries.gmk
-
+ 
  ifeq ($(ENABLE_JSOUND), true)
-   ifeq ($(call isTargetOs, aix), false)
+   ifeq ($(call isTargetOs, aix android), false)
      ##############################################################################
      # Build libjsound
      ##############################################################################
 
-index ca98434d38301..a3a7469dd9a36 100644
---- a/make/modules/java.desktop/lib/AwtLibraries.gmk
-+++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
-@@ -61,11 +61,11 @@ ifeq ($(call isTargetOs, windows), true)
-       #
- endif
- 
 -ifeq ($(call isTargetOs, linux macosx aix), true)
 +ifeq ($(call isTargetOs, linux macosx ios aix), true)
    LIBAWT_EXCLUDE_FILES += awt_Font.c CUPSfuncs.c fontpath.c X11Color.c
