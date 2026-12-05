@@ -6,6 +6,12 @@ on:
   pull_request:
     branches: [ "develop", "main" ]
   workflow_dispatch:
+    inputs:
+      android_api:
+        description: 'Android API Level'
+        required: false
+        default: '26'
+        type: string
 
 jobs:
   build:
@@ -15,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@main
 
-      - name: Set up JDK
+      - name: Set up JDK (Boot JDK)
         uses: actions/setup-java@v4
         with:
           java-version: '21'
@@ -26,10 +32,7 @@ jobs:
           patch_file="patches/28/jdk28u_mobile.diff"
           if [ -f "$patch_file" ]; then
             echo "=== 正在安全应用移动端补丁 ==="
-            # 自动转换换行符为 LF，防止 CRLF 导致解析失败
             dos2unix "$patch_file" || true
-            
-            # 尝试使用宽容模式应用补丁：自动修复空白、重新计算行号
             git apply --whitespace=fix --recount "$patch_file" || {
               echo "标准应用遇到阻碍，正在尝试使用更宽容的拒绝/忽略策略..."
               git apply --reject --whitespace=nowarn "$patch_file" || true
@@ -40,10 +43,30 @@ jobs:
         uses: hendrikmuhs/ccache-action@main
         with:
           max-size: "5G"
-          key: "android-${{ env.TARGET_ARCH }}-api${{ inputs.android_api || '26' }}"
+          key: "android-api${{ inputs.android_api || '26' }}"
 
-      - name: Build JDK
+      - name: Configure OpenJDK
         run: |
-          echo "=== 开始应用 Android/iOS 移动端 OpenJDK 补丁 ==="
-          # 如果前面还有其他构建步骤，可以在此编写你的 configure 和 make 命令
-          echo "环境准备就绪，准备编译..."
+          echo "=== 配置 OpenJDK 交叉编译选项 ==="
+          # 注意：请根据你的 Android 交叉编译环境和实际脚本路径微调 configure 参数
+          bash configure \
+            --with-boot-jdk="$JAVA_HOME" \
+            --disable-warnings-as-errors || {
+              echo "=== Configure 失败，打印 config.log 日志 ==="
+              cat build/*/config.log || cat config.log || true
+              exit 1
+            }
+
+      - name: Build JDK Images
+        run: |
+          echo "=== 开始执行 make images 编译 ==="
+          make images
+
+      - name: Upload JDK build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openjdk-android-binaries
+          path: |
+            build/*/images/jdk-*
+            build/*/images/jre-*
+          if-no-files-found: warn
