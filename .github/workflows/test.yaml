@@ -51,43 +51,30 @@ jobs:
           max-size: "5G"
           key: "android-api${{ inputs.android_api || '26' }}"
 
-      - name: Configure OpenJDK
+      - name: Generate and Configure OpenJDK
         run: |
-          echo "=== 正在全局搜寻 configure 脚本的位置 ==="
-          find . -name "configure" -o -name "autogen.sh"
+          echo "=== 检查并生成 configure 脚本 ==="
           
-          # 自动寻找 configure 路径并执行
-          CONFIG_PATH=$(find . -name "configure" | head -n 1)
-          
-          if [ -n "$CONFIG_PATH" ]; then
-            echo "找到 configure 脚本位于: $CONFIG_PATH"
-            dir_name=$(dirname "$CONFIG_PATH")
-            cd "$dir_name"
-            bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
-          else
-            echo "未直接找到 configure，尝试寻找 autogen.sh..."
-            AUTOGEN_PATH=$(find . -name "autogen.sh" | head -n 1)
-            if [ -n "$AUTOGEN_PATH" ]; then
-              echo "找到 autogen.sh 位于: $AUTOGEN_PATH"
-              dir_name=$(dirname "$AUTOGEN_PATH")
-              cd "$dir_name"
-              bash autogen.sh
-              cd -
-              # 再次寻找生成的 configure
-              CONFIG_PATH=$(find . -name "configure" | head -n 1)
-              if [ -n "$CONFIG_PATH" ]; then
-                dir_name=$(dirname "$CONFIG_PATH")
-                cd "$dir_name"
-                bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
-              else
-                echo "错误：autogen.sh 执行后仍未生成 configure 脚本！"
-                exit 1
-              fi
+          # 如果根目录下没有 configure，寻找 configure.ac 并用 autoconf 生成
+          if [ ! -f "configure" ]; then
+            if [ -f "common/autoconf/configure.ac" ]; then
+              echo "在 common/autoconf 发现 configure.ac，正在生成 configure..."
+              cd common/autoconf
+              autoconf
+              mv configure ../../configure
+              cd ../../
+            elif [ -f "configure.ac" ]; then
+              echo "在根目录发现 configure.ac，正在生成 configure..."
+              autoconf
             else
-              echo "错误：既没有 configure 也没有 autogen.sh！"
+              echo "错误：未找到 configure.ac 文件，请检查仓库结构！"
+              find . -maxdepth 3
               exit 1
             fi
           fi
+
+          echo "=== 执行 configure 配置 ==="
+          bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
 
       - name: Build JDK Images
         run: |
