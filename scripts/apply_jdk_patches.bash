@@ -37,7 +37,8 @@ find "${PATCHES_DIR}" -maxdepth 1 \( -name "*.diff" -o -name "*.patch" \) -print
             continue
         fi
     fi
-    git apply --reject --whitespace=fix --verbose "${patch_file}"
+git apply --whitespace=fix --ignore-space-change patches/28/jdk28u_mobile.diff || \
+git apply --reject --whitespace=fix patches/28/jdk28u_mobile.diff
 done
 
 wait
