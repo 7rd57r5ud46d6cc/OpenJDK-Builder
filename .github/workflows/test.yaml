@@ -48,19 +48,30 @@ jobs:
       - name: Configure OpenJDK
         run: |
           echo "=== 配置 OpenJDK 交叉编译选项 ==="
-          # 自动寻找并运行 configure 脚本
+          
+          # 1. 如果没有根目录 configure，尝试通过正确的 autogen.sh 路径生成
+          if [ ! -f "configure" ]; then
+            if [ -f "make/autoconf/autogen.sh" ]; then
+              echo "正在运行 make/autoconf/autogen.sh..."
+              bash make/autoconf/autogen.sh
+            elif [ -f "common/autoconf/autogen.sh" ]; then
+              echo "正在运行 common/autoconf/autogen.sh..."
+              bash common/autoconf/autogen.sh
+            else
+              echo "正在全局搜索 autogen.sh..."
+              AUTOGEN_PATH=$(find . -name autogen.sh | head -n 1)
+              if [ -n "$AUTOGEN_PATH" ]; then
+                bash "$AUTOGEN_PATH"
+              fi
+            fi
+          fi
+
+          # 2. 执行 configure 配置
           if [ -f "configure" ]; then
             bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
-          elif [ -f "common/autoconf/configure" ]; then
-            bash common/autoconf/configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
           else
-            echo "正在尝试自动生成 configure 脚本..."
-            bash autogen.sh || sh autogen.sh || true
-            if [ -f "configure" ]; then
-              bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
-            else
-              bash common/autoconf/configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
-            fi
+            echo "错误：未找到或生成 configure 脚本！"
+            exit 1
           fi
 
       - name: Build JDK Images
