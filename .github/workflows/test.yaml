@@ -48,14 +48,20 @@ jobs:
       - name: Configure OpenJDK
         run: |
           echo "=== 配置 OpenJDK 交叉编译选项 ==="
-          # 注意：请根据你的 Android 交叉编译环境和实际脚本路径微调 configure 参数
-          bash configure \
-            --with-boot-jdk="$JAVA_HOME" \
-            --disable-warnings-as-errors || {
-              echo "=== Configure 失败，打印 config.log 日志 ==="
-              cat build/*/config.log || cat config.log || true
-              exit 1
-            }
+          # 自动寻找并运行 configure 脚本
+          if [ -f "configure" ]; then
+            bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
+          elif [ -f "common/autoconf/configure" ]; then
+            bash common/autoconf/configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
+          else
+            echo "正在尝试自动生成 configure 脚本..."
+            bash autogen.sh || sh autogen.sh || true
+            if [ -f "configure" ]; then
+              bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
+            else
+              bash common/autoconf/configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
+            fi
+          fi
 
       - name: Build JDK Images
         run: |
