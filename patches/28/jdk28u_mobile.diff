@@ -4082,12 +4082,17 @@ index 1c74c7fb12ba2..79311401d6fd9 100644
 +++ b/src/jdk.jpackage/share/classes/jdk/jpackage/internal/cli/StandardOption.java
 @@ -802,6 +802,12 @@ private static BundleType parseBundleType(String str, OperatingSystem appImageOS
  
-     private static String resourceKeySuffix(OperatingSystem os) {
+          private static String resourceKeySuffix(OperatingSystem os) {
          switch (os) {
 +            case IOS -> {
 +                return ".ios";
 +            }
 +            case ANDROID -> {
++                return ".android";
++            }
+             case LINUX -> {
+                 return ".linux";
+             }
 diff --git a/make/Images.gmk b/make/Images.gmk
 index 9d4e93a1fd792..a0a73695fe5e0 100644
 --- a/make/Images.gmk
