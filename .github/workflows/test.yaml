@@ -1,91 +1,132 @@
-name: Build OpenJDK Android
+name: Build JDK for Android
 
 on:
   push:
-    branches: [ "develop", "main" ]
+    branches: [ master ]
   pull_request:
-    branches: [ "develop", "main" ]
+    branches: [ main, master ]
   workflow_dispatch:
     inputs:
+      java_version:
+        description: 'JDK 版本（push/PR 时自动用 28）'
+        required: true
+        default: '28'
+        type: choice
+        options:
+          - '28'
+          - '26'
+      target_arch:
+        description: '目标架构（push/PR 时自动用 arm64）'
+        required: true
+        default: 'arm64'
+        type: choice
+        options:
+          - 'arm64'
+          - 'arm32'
+          - 'x86_64'
+          - 'x86'
+          - 'riscv64'
       android_api:
-        description: 'Android API Level'
-        required: false
+        description: '最低 Android API 等级（push/PR 时自动用 26；riscv64 自动抬升至 35；选 21/22 且构建 27/28 时自动应用 hash_style_android21.patch）'
+        required: true
         default: '26'
-        type: string
+        type: choice
+        options:
+          - '21'
+          - '24'
+          - '26'
+          - '28'
+          - '30'
+          - '33'
+          - '34'
+          - '35'
+          - '36'
+
+env:
+  TARGET_OS: android
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      TARGET_JAVA_VERSION: ${{ inputs.java_version || '28' }}
+      TARGET_ARCH: ${{ inputs.target_arch || 'arm64' }}
+      ANDROID_API: ${{ inputs.android_api || '26' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@main
 
-      - name: Set up JDK (Boot JDK)
-        uses: actions/setup-java@v4
-        with:
-          java-version: '21'
-          distribution: 'temurin'
-
-      - name: Install Build Dependencies
-        run: |
-          echo "=== 安装必要的构建依赖 ==="
-          sudo apt-get update
-          sudo apt-get install -y dos2unix make zip libasound2-dev libcups2-dev libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev autoconf
-
-      - name: Apply Mobile Patch safely
-        run: |
-          patch_file="patches/28/jdk28u_mobile.diff"
-          if [ -f "$patch_file" ]; then
-            echo "=== 正在安全应用移动端补丁 ==="
-            dos2unix "$patch_file" || true
-            git apply --whitespace=fix --recount "$patch_file" || {
-              echo "标准应用遇到阻碍，正在尝试使用更宽容的拒绝/忽略策略..."
-              git apply --reject --whitespace=nowarn "$patch_file" || true
-            }
-          fi
-
       - name: Set up ccache
         uses: hendrikmuhs/ccache-action@main
         with:
           max-size: "5G"
-          key: "android-api${{ inputs.android_api || '26' }}"
+          key: "android-${{ env.TARGET_ARCH }}-api${{ env.ANDROID_API }}-jdk${{ env.TARGET_JAVA_VERSION }}"
+          restore-keys: |
+            android-${{ env.TARGET_ARCH }}-api
+            android-${{ env.TARGET_ARCH }}-
+            android-
+          create-symlink: true
 
-      - name: Generate and Configure OpenJDK
+      - name: Set up Java
+        uses: actions/setup-java@main
+        with:
+          distribution: 'zulu'
+          java-version: '26'
+
+      # 容错增强 1：提前补齐系统级依赖（防止脚本中因缺少 dos2unix 或 autoconf 崩溃）
+      - name: Install extra fault-tolerance tools
         run: |
-          echo "=== 检查并生成 configure 脚本 ==="
-          
-          # 如果根目录下没有 configure，寻找 configure.ac 并用 autoconf 生成
-          if [ ! -f "configure" ]; then
-            if [ -f "common/autoconf/configure.ac" ]; then
-              echo "在 common/autoconf 发现 configure.ac，正在生成 configure..."
-              cd common/autoconf
-              autoconf
-              mv configure ../../configure
-              cd ../../
-            elif [ -f "configure.ac" ]; then
-              echo "在根目录发现 configure.ac，正在生成 configure..."
-              autoconf
-            else
-              echo "错误：未找到 configure.ac 文件，请检查仓库结构！"
-              find . -maxdepth 3
-              exit 1
-            fi
+          sudo apt-get update
+          sudo apt-get install -y dos2unix autoconf
+
+      - name: Install dependencies
+        run: |
+          chmod +x ./scripts/install_deps.bash
+          ./scripts/install_deps.bash
+
+      # 容错增强 2：在执行构建脚本前，对移动端补丁进行安全转换与带回退机制的应用
+      - name: Apply Mobile Patch safely with fallback
+        run: |
+          patch_file="patches/28/jdk28u_mobile.diff"
+          if [ -f "$patch_file" ]; then
+            echo "=== 检测到补丁文件，正在进行安全预处理与应用 ==="
+            dos2unix "$patch_file" || true
+            git apply --whitespace=fix --recount "$patch_file" || {
+              echo "标准补丁应用遇到阻碍，启用宽容模式重试..."
+              git apply --reject --whitespace=nowarn "$patch_file" || true
+            }
+          else
+            echo "未发现独立的 patch 文件，交由原有脚本处理"
           fi
 
-          echo "=== 执行 configure 配置 ==="
-          bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
-
-      - name: Build JDK Images
+      # 容错增强 3：捕获构建异常，并在失败时自动打印诊断日志
+      - name: Build JDK
         run: |
-          echo "=== 开始执行 make images 编译 ==="
-          make images
+          sudo chmod +x ./scripts/build_jdk.bash
+          bash ./scripts/build_jdk.bash || {
+            echo "=== 构建失败，正在捕获并打印 config.log 诊断日志 ==="
+            cat openjdk/build/*/config.log || cat config.log || true
+            exit 1
+          }
+
+      - name: Upload JRE build artifacts
+        uses: actions/upload-artifact@main
+        with:
+          name: openjdk-jre${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
+          path: openjdk/build/**/images/jre${{ env.TARGET_JAVA_VERSION }}*.tar.xz
+          if-no-files-found: error
 
       - name: Upload JDK build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@main
         with:
-          name: openjdk-android-binaries
-          path: |
-            build/*/images/jdk-*
-            build/*/images/jre-*
-          if-no-files-found: warn
+          name: openjdk-jdk${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
+          path: openjdk/build/**/images/jdk${{ env.TARGET_JAVA_VERSION }}*.tar.xz
+          if-no-files-found: error
+
+      - name: Upload debuginfo build artifacts
+        uses: actions/upload-artifact@main
+        with:
+          name: openjdk-symbols${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
+          path: openjdk/build/**/images/symbols${{ env.TARGET_JAVA_VERSION }}*.tar.xz
+          if-no-files-found: error
