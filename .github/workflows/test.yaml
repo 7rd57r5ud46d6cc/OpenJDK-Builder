@@ -31,7 +31,7 @@ jobs:
         run: |
           echo "=== 安装必要的构建依赖 ==="
           sudo apt-get update
-          sudo apt-get install -y dos2unix make zip libasound2-dev libcups2-dev libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev
+          sudo apt-get install -y dos2unix make zip libasound2-dev libcups2-dev libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev autoconf
 
       - name: Apply Mobile Patch safely
         run: |
@@ -53,31 +53,40 @@ jobs:
 
       - name: Configure OpenJDK
         run: |
-          echo "=== 配置 OpenJDK 交叉编译选项 ==="
+          echo "=== 正在全局搜寻 configure 脚本的位置 ==="
+          find . -name "configure" -o -name "autogen.sh"
           
-          # 1. 如果没有根目录 configure，通过正确的路径运行 autogen.sh 生成
-          if [ ! -f "configure" ]; then
-            if [ -f "make/autoconf/autogen.sh" ]; then
-              echo "正在运行 make/autoconf/autogen.sh..."
-              bash make/autoconf/autogen.sh
-            elif [ -f "common/autoconf/autogen.sh" ]; then
-              echo "正在运行 common/autoconf/autogen.sh..."
-              bash common/autoconf/autogen.sh
-            else
-              echo "正在全局搜索 autogen.sh..."
-              AUTOGEN_PATH=$(find . -name autogen.sh | head -n 1)
-              if [ -n "$AUTOGEN_PATH" ]; then
-                bash "$AUTOGEN_PATH"
-              fi
-            fi
-          fi
-
-          # 2. 执行 configure 配置
-          if [ -f "configure" ]; then
+          # 自动寻找 configure 路径并执行
+          CONFIG_PATH=$(find . -name "configure" | head -n 1)
+          
+          if [ -n "$CONFIG_PATH" ]; then
+            echo "找到 configure 脚本位于: $CONFIG_PATH"
+            dir_name=$(dirname "$CONFIG_PATH")
+            cd "$dir_name"
             bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
           else
-            echo "错误：未找到或生成 configure 脚本！"
-            exit 1
+            echo "未直接找到 configure，尝试寻找 autogen.sh..."
+            AUTOGEN_PATH=$(find . -name "autogen.sh" | head -n 1)
+            if [ -n "$AUTOGEN_PATH" ]; then
+              echo "找到 autogen.sh 位于: $AUTOGEN_PATH"
+              dir_name=$(dirname "$AUTOGEN_PATH")
+              cd "$dir_name"
+              bash autogen.sh
+              cd -
+              # 再次寻找生成的 configure
+              CONFIG_PATH=$(find . -name "configure" | head -n 1)
+              if [ -n "$CONFIG_PATH" ]; then
+                dir_name=$(dirname "$CONFIG_PATH")
+                cd "$dir_name"
+                bash configure --with-boot-jdk="$JAVA_HOME" --disable-warnings-as-errors
+              else
+                echo "错误：autogen.sh 执行后仍未生成 configure 脚本！"
+                exit 1
+              fi
+            else
+              echo "错误：既没有 configure 也没有 autogen.sh！"
+              exit 1
+            fi
           fi
 
       - name: Build JDK Images
