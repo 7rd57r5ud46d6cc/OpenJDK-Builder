@@ -794,31 +794,13 @@ index 9d2a82d60321b..9c2c9de9117f9 100644
 +++ b/make/modules/java.desktop/Lib.gmk
 @@ -38,7 +38,7 @@ include lib/AwtLibraries.gmk
  include lib/ClientLibraries.gmk
- 
-ifeq ($(ENABLE_JSOUND), true)
--  ifeq ($(call isTargetOs, aix), false)
-+  ifeq ($(call isTargetOs, aix android), false)
+
+ ifeq ($(ENABLE_JSOUND), true)
+   ifeq ($(call isTargetOs, aix), false)
      ##############################################################################
      # Build libjsound
      ##############################################################################
-diff --git a/make/modules/java.desktop/gendata/GendataFontConfig.gmk b/make/modules/java.desktop/gendata/GendataFontConfig.gmk
-index 572adb4376ec7..8eb79b5509ddb 100644
---- a/make/modules/java.desktop/gendata/GendataFontConfig.gmk
-+++ b/make/modules/java.desktop/gendata/GendataFontConfig.gmk
-@@ -29,6 +29,12 @@ ifeq ($(INCLUDE), true)
- ################################################################################
- 
- FONTCONFIG_DATA_DIR := $(MODULE_SRC)/$(OPENJDK_TARGET_OS)/data/fontconfig
-+ifeq ($(OPENJDK_TARGET_OS), android)
-+  FONTCONFIG_DATA_DIR := $(MODULE_SRC)/linux/data/fontconfig
-+else ifeq ($(OPENJDK_TARGET_OS), ios)
-+  FONTCONFIG_DATA_DIR := $(MODULE_SRC)/macosx/data/fontconfig
-+endif
-+
- FONTCONFIG_SRC_FILE := $(FONTCONFIG_DATA_DIR)/fontconfig.properties
- 
- FONTCONFIG_DEST_DIR := $(SUPPORT_OUTPUTDIR)/modules_libs/$(MODULE)
-diff --git a/make/modules/java.desktop/lib/AwtLibraries.gmk b/make/modules/java.desktop/lib/AwtLibraries.gmk
+
 index ca98434d38301..a3a7469dd9a36 100644
 --- a/make/modules/java.desktop/lib/AwtLibraries.gmk
 +++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
