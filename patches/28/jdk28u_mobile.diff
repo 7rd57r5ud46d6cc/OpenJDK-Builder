@@ -307,11 +307,15 @@ index 1cfaf1186d504..6108121e448e8 100644
  BUILD_LD := @BUILD_LD@
  BUILD_LDCXX := @BUILD_LDCXX@
  BUILD_AS := @BUILD_AS@
-diff --git a/make/autoconf/toolchain.m4 b/make/autoconf/toolchain.m4
+
+diff --git a/make/common/DebugInfoUtils.gmk b/make/common/DebugInfoUtils.gmk
+index 721dd06e587b4..91ee90ddac09b 100644
+--- a/make/common/DebugInfoUtils.gmk
++diff --git a/make/autoconf/toolchain.m4 b/make/autoconf/toolchain.m4
 index 8a08e86d53f0a..3a18992a5b9c6 100644
 --- a/make/autoconf/toolchain.m4
 +++ b/make/autoconf/toolchain.m4
-@@ -881,11 +881,13 @@ AC_DEFUN_ONCE([TOOLCHAIN_SETUP_BUILD_COMPILERS],
+@@ -881,11 +882,13 @@ AC_DEFUN_ONCE([TOOLCHAIN_SETUP_BUILD_COMPILERS],
  
      PATH="$OLDPATH"
  
@@ -331,10 +335,7 @@ index 8a08e86d53f0a..3a18992a5b9c6 100644
 +    # If we are not cross compiling, use the normal target compilers for
      # building the build platform executables.
      BUILD_CC="$CC"
-diff --git a/make/common/DebugInfoUtils.gmk b/make/common/DebugInfoUtils.gmk
-index 721dd06e587b4..91ee90ddac09b 100644
---- a/make/common/DebugInfoUtils.gmk
-+++ b/make/common/DebugInfoUtils.gmk
+++ b/make/common/DebugInfoUtils.gmk
 @@ -46,7 +46,7 @@ else
    DEBUGINFO_SUFFIXES := .debuginfo .pdb .map
    # On Macosx, if debug symbols have not been zipped, find all files inside *.dSYM
