@@ -27,6 +27,12 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      - name: Install Build Dependencies
+        run: |
+          echo "=== 安装必要的构建依赖 ==="
+          sudo apt-get update
+          sudo apt-get install -y dos2unix make zip libasound2-dev libcups2-dev libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev
+
       - name: Apply Mobile Patch safely
         run: |
           patch_file="patches/28/jdk28u_mobile.diff"
@@ -49,7 +55,7 @@ jobs:
         run: |
           echo "=== 配置 OpenJDK 交叉编译选项 ==="
           
-          # 1. 如果没有根目录 configure，尝试通过正确的 autogen.sh 路径生成
+          # 1. 如果没有根目录 configure，通过正确的路径运行 autogen.sh 生成
           if [ ! -f "configure" ]; then
             if [ -f "make/autoconf/autogen.sh" ]; then
               echo "正在运行 make/autoconf/autogen.sh..."
