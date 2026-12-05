@@ -4088,48 +4088,476 @@ index 1c74c7fb12ba2..79311401d6fd9 100644
 +                return ".ios";
 +            }
 +            case ANDROID -> {
-+                return ".android";
-+            }
-             case LINUX -> {
-                 return ".linux";
-             }
-diff --git a/src/jdk.management/unix/native/libmanagement_ext/OperatingSystemImpl.c b/src/jdk.management/unix/native/libmanagement_ext/OperatingSystemImpl.c
-index 81a972999edfc..7feb0140d3184 100644
---- a/src/jdk.management/unix/native/libmanagement_ext/OperatingSystemImpl.c
-+++ b/src/jdk.management/unix/native/libmanagement_ext/OperatingSystemImpl.c
-@@ -38,9 +38,11 @@
- #include <sys/param.h>
- #include <sys/mount.h>
- #include <mach/mach.h>
-+#ifndef __IOS__
- #include <sys/proc_info.h>
- #include <libproc.h>
- #endif
-+#endif
- #elif !defined(_AIX)
- #include <sys/swap.h>
- #endif
-@@ -271,6 +273,7 @@ Java_com_sun_management_internal_OperatingSystemImpl_getOpenFileDescriptorCount0
-   (JNIEnv *env, jobject mbean)
- {
- #ifdef __APPLE__
-+#ifndef __IOS__
-     // This code is influenced by the darwin lsof source
-     pid_t my_pid;
-     struct proc_bsdinfo bsdinfo;
-@@ -314,6 +317,9 @@ Java_com_sun_management_internal_OperatingSystemImpl_getOpenFileDescriptorCount0
-     free(fds);
+diff --git a/make/Images.gmk b/make/Images.gmk
+index 9d4e93a1fd792..a0a73695fe5e0 100644
+--- a/make/Images.gmk
++++ b/make/Images.gmk
+@@ -262,7 +262,7 @@ ifneq ($(filter jdk, $(MAKECMDGOALS)), )
+       )
  
-     return nfiles;
-+#else // IOS
-+    return -1;
-+#endif
- #elif defined(_ALLBSD_SOURCE)
-     /*
-      * XXXBSD: there's no way available to do it in FreeBSD, AFAIK.
-diff --git a/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java b/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
-index 51221df64eadd..188057a865393 100644
---- a/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
+   ifeq ($(ZIP_EXTERNAL_DEBUG_SYMBOLS), true)
+-    ifeq ($(call isTargetOs, macosx), true)
++    ifeq ($(call isTargetOs, macosx ios), true)
+       DEMO_FILES := $(call not-containing, .dSYM, $(DEMO_FILES))
+     else
+       DEMO_FILES := $(filter-out %.debuginfo %.pdb %.map, $(DEMO_FILES))
+diff --git a/make/StaticLibs.gmk b/make/StaticLibs.gmk
+index ca74590938dad..acb49486ffc75 100644
+--- a/make/StaticLibs.gmk
++++ b/make/StaticLibs.gmk
+@@ -53,7 +53,7 @@ STATIC_LIB_MODULES := $(sort $(patsubst $(SUPPORT_OUTPUTDIR)/modules_static-libs
+ 
+ # Filter out known broken libraries. This is a temporary measure until
+ # proper support for these libraries can be provided.
+-ifeq ($(call isTargetOs, linux), true)
++ifeq ($(call isTargetOs, linux android), true)
+   # libsplashscreen has a name conflict with libawt in the function
+   # BitmapToYXBandedRectangles, so we exclude it for now.
+   BROKEN_STATIC_LIBS += splashscreen
+diff --git a/make/UpdateSleefSource.gmk b/make/UpdateSleefSource.gmk
+index 38483f0ec68de..8c782c4d46e7c 100644
+--- a/make/UpdateSleefSource.gmk
++++ b/make/UpdateSleefSource.gmk
+@@ -43,8 +43,8 @@ ifeq ($(CMAKE), )
+   $(error CMake not found. Please install cmake and rerun configure)
+ endif
+ 
+-ifneq ($(OPENJDK_BUILD_OS), linux)
+-  $(error This target is only supported on linux)
++ifeq ($(filter $(OPENJDK_BUILD_OS), linux android), )
++  $(error This target is only supported on linux or android)
+ endif
+ 
+ SLEEF_SUPPORT_DIR := $(MAKESUPPORT_OUTPUTDIR)/sleef
+diff --git a/make/autoconf/flags-cflags.m4 b/make/autoconf/flags-cflags.m4
+index 04a475c65b637..6218712e840cf 100644
+--- a/make/autoconf/flags-cflags.m4
++++ b/make/autoconf/flags-cflags.m4
+@@ -83,7 +83,7 @@ AC_DEFUN([FLAGS_SETUP_DEBUG_SYMBOLS],
+     ])
+ 
+   # Debug symbols
+-  if test "x$TOOLCHAIN_TYPE" = xgcc; then
++  if test "x$TOOLCHAIN_TYPE" = xgcc || test "x$OPENJDK_TARGET_OS" = xandroid; then
+     if test "x$ALLOW_ABSOLUTE_PATHS_IN_OUTPUT" = "xfalse"; then
+       # Check if compiler supports -fdebug-prefix-map. If so, use that to make
+       # the debug symbol paths resolve to paths relative to the workspace root.
+@@ -469,6 +469,12 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
+   elif test "x$OPENJDK_TARGET_OS" = xmacosx; then
+     CFLAGS_OS_DEF_JVM="-D_ALLBSD_SOURCE -D_DARWIN_C_SOURCE -D_XOPEN_SOURCE"
+     CFLAGS_OS_DEF_JDK="-D_ALLBSD_SOURCE -D_DARWIN_UNLIMITED_SELECT"
++  elif test "x$OPENJDK_TARGET_OS" = xandroid; then
++    CFLAGS_OS_DEF_JVM="-DLINUX -D_ALLBSD_SOURCE -DANDROID -D_FILE_OFFSET_BITS=64 -DS_IFIFO=0010000 -DS_IFBLK=0060000 -DS_IFCHR=0020000 -DS_IFLNK=0120000 -DS_IFDIR=0040000 -DS_IFREG=0100000 -DS_IFMT=00170000 -DPOSIX_FADV_SEQUENTIAL=2 -DPOSIX_FADV_NOREUSE=5 -DPOSIX_FADV_WILLNEED=3"
++    CFLAGS_OS_DEF_JDK="-DLINUX -D__USE_BSD -DANDROID -D_FILE_OFFSET_BITS=64 -DS_IFIFO=0010000 -DS_IFBLK=0060000 -DS_IFCHR=0020000 -DS_IFLNK=0120000 -DS_IFDIR=0040000 -DS_IFREG=0100000 -DS_IFMT=00170000 -DPOSIX_FADV_SEQUENTIAL=2 -DPOSIX_FADV_NOREUSE=5 -DPOSIX_FADV_WILLNEED=3"
++  elif test "x$OPENJDK_TARGET_OS" = xios; then
++    CFLAGS_OS_DEF_JVM="-D_ALLBSD_SOURCE -D__IOS__ -D_XOPEN_SOURCE"
++    CFLAGS_OS_DEF_JDK="-D_ALLBSD_SOURCE -D__IOS__"
+   elif test "x$OPENJDK_TARGET_OS" = xaix; then
+     CFLAGS_OS_DEF_JVM="-DAIX -D_LARGE_FILES"
+     CFLAGS_OS_DEF_JDK="-D_LARGE_FILES"
+@@ -565,7 +571,7 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_HELPER],
+     # works for all platforms.
+     TOOLCHAIN_CFLAGS_JVM="$TOOLCHAIN_CFLAGS_JVM -mno-omit-leaf-frame-pointer -mstack-alignment=16"
+ 
+-    if test "x$OPENJDK_TARGET_OS" = xlinux; then
++    if test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then
+       if test "x$DEBUG_LEVEL" = xrelease; then
+         # Clang does not inline as much as GCC does for functions with "inline" keyword by default.
+         # This causes noticeable slowdown in pause time for G1, and possibly in other areas.
+@@ -779,6 +785,13 @@ AC_DEFUN([FLAGS_SETUP_CFLAGS_CPU_DEP],
+       $1_CFLAGS_CPU="-mcpu=pwr8"
+     fi
+ 
++    if test "x$FLAGS_CPU" = xarm; then
++      # For whatever reason arm build with clang fails with:
++      #   ad_arm.cpp:19849:4: error: "ARM must be defined"
++      # Fix by defining arm here as well.
++      $1_CFLAGS_CPU_JVM="-DARM"
++    fi
++
+   elif test "x$TOOLCHAIN_TYPE" = xmicrosoft; then
+     if test "x$FLAGS_CPU" = xx86; then
+       $1_CFLAGS_CPU_JVM="-arch:IA32"
+diff --git a/make/autoconf/flags-ldflags.m4 b/make/autoconf/flags-ldflags.m4
+index 1da98f5cdebf7..128b8be93bff3 100644
+--- a/make/autoconf/flags-ldflags.m4
++++ b/make/autoconf/flags-ldflags.m4
+@@ -73,11 +73,12 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
+     LDFLAGS_LTO="-flto=auto -fuse-linker-plugin -fno-strict-aliasing $DEBUG_PREFIX_CFLAGS"
+     LDFLAGS_CXX_PARTIAL_LINKING="$MACHINE_FLAG -r"
+ 
+-    if test "x$OPENJDK_TARGET_OS" = xlinux; then
+-      # Clang needs the lld linker to work correctly
++    if test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then
+       BASIC_LDFLAGS="-fuse-ld=lld -Wl,--exclude-libs,ALL"
+-      if test "x$CXX_IS_USER_SUPPLIED" = xfalse && test "x$CC_IS_USER_SUPPLIED" = xfalse; then
+-        UTIL_REQUIRE_TOOLCHAIN_PROGS(LLD, lld)
++      if test "x$OPENJDK_TARGET_OS" = xlinux; then
++        if test "x$CXX_IS_USER_SUPPLIED" = xfalse && test "x$CC_IS_USER_SUPPLIED" = xfalse; then
++          UTIL_REQUIRE_TOOLCHAIN_PROGS(LLD, lld)
++        fi
+       fi
+ 
+       if test "x$ENABLE_LINKTIME_GC" = xtrue; then
+@@ -85,6 +86,7 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
+         BASIC_LDFLAGS_JDK_ONLY="$BASIC_LDFLAGS_JDK_ONLY -Wl,--gc-sections"
+       fi
+     fi
++
+     if test "x$OPENJDK_TARGET_OS" = xaix; then
+       BASIC_LDFLAGS="-Wl,-b64 -Wl,-brtl -Wl,-bnorwexec -Wl,-blibpath:/usr/lib:lib -Wl,-bnoexpall \
+         -Wl,-bernotok -Wl,-bcdtors:mbr::s -Wl,-bdatapsize:64k -Wl,-btextpsize:64k -Wl,-bstackpsize:64k"
+@@ -112,7 +114,7 @@ AC_DEFUN([FLAGS_SETUP_LDFLAGS_HELPER],
+     fi
+     # FIXME: We should really generalize SetSharedLibraryOrigin instead.
+     OS_LDFLAGS_JVM_ONLY="-Wl,-rpath,@loader_path/. -Wl,-rpath,@loader_path/.."
+-    OS_LDFLAGS="-mmacosx-version-min=$MACOSX_VERSION_MIN -Wl,-reproducible"
++    # OS_LDFLAGS="-mmacosx-version-min=$MACOSX_VERSION_MIN -Wl,-reproducible"
+   fi
+ 
+   # Setup debug level-dependent LDFLAGS
+diff --git a/make/autoconf/flags-other.m4 b/make/autoconf/flags-other.m4
+index df9fe66bb0d46..47d6e5e0abdba 100644
+--- a/make/autoconf/flags-other.m4
++++ b/make/autoconf/flags-other.m4
+@@ -115,7 +115,7 @@ AC_DEFUN([FLAGS_SETUP_SVE],
+ [
+   AARCH64_SVE_AVAILABLE=false
+   # Apple Silicon does not support SVE; use macOS as a proxy for that check.
+-  if test "x$OPENJDK_TARGET_CPU" = "xaarch64" && test "x$OPENJDK_TARGET_OS" = "xlinux"; then
++  if test "x$OPENJDK_TARGET_CPU" = "xaarch64" && (test "x$OPENJDK_TARGET_OS" = "xlinux" || test "x$OPENJDK_TARGET_OS" = "xandroid"); then
+     if test "x$TOOLCHAIN_TYPE" = xgcc || test "x$TOOLCHAIN_TYPE" = xclang; then
+       # check the compiler and binutils support sve or not
+       AC_MSG_CHECKING([if Arm SVE ACLE is supported])
+diff --git a/make/autoconf/flags.m4 b/make/autoconf/flags.m4
+index c47947154c282..b71bde2358d2b 100644
+--- a/make/autoconf/flags.m4
++++ b/make/autoconf/flags.m4
+@@ -211,7 +211,7 @@ AC_DEFUN([FLAGS_SETUP_SYSROOT_FLAGS],
+       $1SYSROOT_CFLAGS="--sysroot=[$]$1SYSROOT"
+       $1SYSROOT_LDFLAGS="--sysroot=[$]$1SYSROOT"
+     elif test "x$TOOLCHAIN_TYPE" = xclang; then
+-      if test "x$OPENJDK_TARGET_OS" = "xlinux"; then
++      if test "x$OPENJDK_TARGET_OS" = "xlinux" || test "x$OPENJDK_TARGET_OS" = "xandroid"; then
+         # -isysroot has no effect on linux
+         # https://bugs.llvm.org/show_bug.cgi?id=11503
+         $1SYSROOT_CFLAGS="--sysroot=[$]$1SYSROOT"
+diff --git a/make/autoconf/jdk-options.m4 b/make/autoconf/jdk-options.m4
+index aaac824ecddb0..3affead4dfb0c 100644
+--- a/make/autoconf/jdk-options.m4
++++ b/make/autoconf/jdk-options.m4
+@@ -214,8 +214,10 @@ AC_DEFUN_ONCE([JDKOPT_SETUP_JDK_OPTIONS],
+   # The only platform having this problem at the moment is Linux on aarch64, which may encounter
+   # three different page sizes: 4K, 64K, and if run on Mac m1 hardware, 16K.
+   COMPATIBLE_CDS_ALIGNMENT_DEFAULT=false
+-  if test "x$OPENJDK_TARGET_OS" = "xlinux" && test "x$OPENJDK_TARGET_CPU" = "xaarch64"; then
+-    COMPATIBLE_CDS_ALIGNMENT_DEFAULT=auto
++  if test "x$OPENJDK_TARGET_OS" = "xlinux" || test "x$OPENJDK_TARGET_OS" = "xandroid"; then
++    if test "x$OPENJDK_TARGET_CPU" = "xaarch64"; then
++      COMPATIBLE_CDS_ALIGNMENT_DEFAULT=auto
++    fi
+   fi
+ 
+   # Compress jars
+diff --git a/make/autoconf/jvm-features.m4 b/make/autoconf/jvm-features.m4
+index 0696c4f11993b..dc40ed5b8974b 100644
+--- a/make/autoconf/jvm-features.m4
++++ b/make/autoconf/jvm-features.m4
+@@ -296,6 +296,7 @@ AC_DEFUN_ONCE([JVM_FEATURES_CHECK_ZGC],
+     AC_MSG_CHECKING([if platform is supported by ZGC])
+     if test "x$OPENJDK_TARGET_CPU" = "xx86_64"; then
+       if test "x$OPENJDK_TARGET_OS" = "xlinux" || \
++          test "x$OPENJDK_TARGET_OS" = "xandroid" || \
+           test "x$OPENJDK_TARGET_OS" = "xwindows" || \
+           test "x$OPENJDK_TARGET_OS" = "xmacosx"; then
+         AC_MSG_RESULT([yes])
+@@ -306,6 +307,7 @@ AC_DEFUN_ONCE([JVM_FEATURES_CHECK_ZGC],
+     elif test "x$OPENJDK_TARGET_CPU" = "xaarch64"; then
+       if test "x$OPENJDK_TARGET_OS" = "xlinux" || \
+           test "x$OPENJDK_TARGET_OS" = "xwindows" || \
++          test "x$OPENJDK_TARGET_OS" = "xandroid" || \
+           test "x$OPENJDK_TARGET_OS" = "xmacosx"; then
+         AC_MSG_RESULT([yes])
+       else
+diff --git a/make/autoconf/lib-std.m4 b/make/autoconf/lib-std.m4
+index e470cdbe66fe6..d123225c9924a 100644
+--- a/make/autoconf/lib-std.m4
++++ b/make/autoconf/lib-std.m4
+@@ -44,10 +44,14 @@ AC_DEFUN_ONCE([LIB_SETUP_STD_LIBS],
+       [with_stdc__lib=default]
+   )
+ 
+-  if test "x$OPENJDK_TARGET_OS" = xlinux; then
++  if test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then
+     # Test if stdc++ can be linked statically.
+     AC_MSG_CHECKING([if static link of stdc++ is possible])
+-    STATIC_STDCXX_FLAGS="-static-libstdc++ -static-libgcc"
++    if test "x$OPENJDK_TARGET_OS" = xlinux; then
++      STATIC_STDCXX_FLAGS="-static-libstdc++ -static-libgcc"
++    else
++      STATIC_STDCXX_FLAGS="-static-libstdc++"
++    fi
+     AC_LANG_PUSH(C++)
+     OLD_LIBS="$LIBS"
+     LIBS="$STATIC_STDCXX_FLAGS"
+diff --git a/make/autoconf/libraries.m4 b/make/autoconf/libraries.m4
+index 99851bfd37605..057d6dc6ea65b 100644
+--- a/make/autoconf/libraries.m4
++++ b/make/autoconf/libraries.m4
+@@ -44,6 +44,8 @@ AC_DEFUN_ONCE([LIB_DETERMINE_DEPENDENCIES],
+   # Check if X11 is needed
+   if test "x$OPENJDK_TARGET_OS" = xwindows ||
+      test "x$OPENJDK_TARGET_OS" = xmacosx ||
++     test "x$OPENJDK_TARGET_OS" = xandroid ||
++     test "x$OPENJDK_TARGET_OS" = xios ||
+      test "x$ENABLE_HEADLESS_ONLY" = xtrue; then
+     NEEDS_LIB_X11=false
+   else
+@@ -188,7 +190,7 @@ AC_DEFUN_ONCE([LIB_SETUP_MISC_LIBS],
+   LIBS="$save_LIBS"
+ 
+   # Setup posix pthread support
+-  if test "x$OPENJDK_TARGET_OS" != "xwindows"; then
++  if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then
+     LIBPTHREAD="-lpthread"
+   else
+     LIBPTHREAD=""
+@@ -203,7 +205,7 @@ AC_DEFUN_ONCE([LIB_SETUP_MISC_LIBS],
+   else
+     ICONV_CFLAGS=
+     ICONV_LDFLAGS=
+-    ICONV_LIBS=
++    ICONV_LIBS=-liconv
+   fi
+   AC_SUBST(ICONV_CFLAGS)
+   AC_SUBST(ICONV_LDFLAGS)
+diff --git a/make/autoconf/platform.m4 b/make/autoconf/platform.m4
+index cdeae97c8ac8a..5cb0c87f0a5cf 100644
+--- a/make/autoconf/platform.m4
++++ b/make/autoconf/platform.m4
+@@ -186,6 +186,14 @@ AC_DEFUN([PLATFORM_EXTRACT_VARS_FROM_CPU],
+ AC_DEFUN([PLATFORM_EXTRACT_VARS_FROM_OS],
+ [
+   case "$1" in
++    *android*)
++      VAR_OS=android
++      VAR_OS_TYPE=unix
++      ;;
++    *ios*)
++      VAR_OS=ios
++      VAR_OS_TYPE=unix
++      ;;
+     *linux*)
+       VAR_OS=linux
+       VAR_OS_TYPE=unix
+@@ -519,9 +527,19 @@ AC_DEFUN([PLATFORM_SETUP_LEGACY_VARS_HELPER],
+   # Convert openjdk platform names to hotspot names
+ 
+   HOTSPOT_$1_OS=${OPENJDK_$1_OS}
++
++  if test "x$OPENJDK_$1_OS" = xios; then
++    HOTSPOT_$1_OS=bsd
++  fi
++
++  if test "x$OPENJDK_$1_OS" = xandroid; then
++    HOTSPOT_$1_OS=linux
++  fi
++
+   if test "x$OPENJDK_$1_OS" = xmacosx; then
+     HOTSPOT_$1_OS=bsd
+   fi
++
+   AC_SUBST(HOTSPOT_$1_OS)
+ 
+   HOTSPOT_$1_OS_TYPE=${OPENJDK_$1_OS_TYPE}
+@@ -612,6 +630,11 @@ AC_DEFUN([PLATFORM_SET_RELEASE_FILE_OS_VALUES],
+   RELEASE_FILE_OS_ARCH=${OPENJDK_TARGET_CPU}
+   RELEASE_FILE_LIBC=${OPENJDK_TARGET_LIBC}
+ 
++  if test "x$OPENJDK_TARGET_OS" = "xandroid"; then
++    RELEASE_FILE_OS_NAME="Android"
++    RELEASE_FILE_LIBC="Bionic"
++  fi
++
+   AC_SUBST(RELEASE_FILE_OS_NAME)
+   AC_SUBST(RELEASE_FILE_OS_ARCH)
+   AC_SUBST(RELEASE_FILE_LIBC)
+diff --git a/make/autoconf/spec.gmk.template b/make/autoconf/spec.gmk.template
+index 1cfaf1186d504..6108121e448e8 100644
+--- a/make/autoconf/spec.gmk.template
++++ b/make/autoconf/spec.gmk.template
+@@ -605,8 +605,8 @@ LIBCXX := @LIBCXX@
+ 
+ # BUILD_CC/BUILD_LD is a compiler/linker that generates code that is runnable on the
+ # build platform.
+-BUILD_CC := @BUILD_ICECC@ @BUILD_CC@
+-BUILD_CXX := @BUILD_ICECC@ @BUILD_CXX@
++BUILD_CC := @CCACHE@ @BUILD_ICECC@ @BUILD_CC@
++BUILD_CXX := @CCACHE@ @BUILD_ICECC@ @BUILD_CXX@
+ BUILD_LD := @BUILD_LD@
+ BUILD_LDCXX := @BUILD_LDCXX@
+ BUILD_AS := @BUILD_AS@
+diff --git a/make/autoconf/toolchain.m4 b/make/autoconf/toolchain.m4
+index 8a08e86d53f0a..3a18992a5b9c6 100644
+--- a/make/autoconf/toolchain.m4
++++ b/make/autoconf/toolchain.m4
+@@ -39,6 +39,7 @@ VALID_TOOLCHAINS_all="gcc clang microsoft"
+ 
+ # These toolchains are valid on different platforms
+ VALID_TOOLCHAINS_linux="gcc clang"
++VALID_TOOLCHAINS_android="clang gcc"
+ VALID_TOOLCHAINS_macosx="clang"
+ VALID_TOOLCHAINS_aix="clang"
+ VALID_TOOLCHAINS_windows="microsoft"
+@@ -881,12 +882,14 @@ AC_DEFUN_ONCE([TOOLCHAIN_SETUP_BUILD_COMPILERS],
+ 
+     PATH="$OLDPATH"
+ 
+-    TOOLCHAIN_EXTRACT_COMPILER_VERSION(BUILD_CC, [BuildC])
+-    TOOLCHAIN_EXTRACT_COMPILER_VERSION(BUILD_CXX, [BuildC++])
+-    TOOLCHAIN_PREPARE_FOR_VERSION_COMPARISONS([BUILD_], [OPENJDK_BUILD_], [build ])
+-    TOOLCHAIN_EXTRACT_LD_VERSION(BUILD_LD, [build linker])
+-    TOOLCHAIN_PREPARE_FOR_LD_VERSION_COMPARISONS([BUILD_], [OPENJDK_BUILD_])
+-  else
++    if test "x$OPENJDK_TARGET_OS" != "xandroid"; then
++      TOOLCHAIN_EXTRACT_COMPILER_VERSION(BUILD_CC, [BuildC])
++      TOOLCHAIN_EXTRACT_COMPILER_VERSION(BUILD_CXX, [BuildC++])
++      TOOLCHAIN_PREPARE_FOR_VERSION_COMPARISONS([BUILD_], [OPENJDK_BUILD_], [build ])
++      TOOLCHAIN_EXTRACT_LD_VERSION(BUILD_LD, [build linker])
++      TOOLCHAIN_PREPARE_FOR_LD_VERSION_COMPARISONS([BUILD_], [OPENJDK_BUILD_])
++    fi
++    else
+     # If we are not cross compiling, use the normal target compilers for
+     # building the build platform executables.
+     BUILD_CC="$CC"
+diff --git a/make/common/DebugInfoUtils.gmk b/make/common/DebugInfoUtils.gmk
+index 721dd06e587b4..91ee90ddac09b 100644
+--- a/make/common/DebugInfoUtils.gmk
++++ b/make/common/DebugInfoUtils.gmk
+@@ -46,7 +46,7 @@ else
+   DEBUGINFO_SUFFIXES := .debuginfo .pdb .map
+   # On Macosx, if debug symbols have not been zipped, find all files inside *.dSYM
+   # dirs.
+-  ifeq ($(call isTargetOs, macosx), true)
++  ifeq ($(call isTargetOs, macosx ios), true)
+     $(call FillFindCache, \
+         $(SUPPORT_OUTPUTDIR)/modules_libs $(SUPPORT_OUTPUTDIR)/modules_cmds)
+     FindDebuginfoFiles = \
+diff --git a/make/common/JdkNativeCompilation.gmk b/make/common/JdkNativeCompilation.gmk
+index 29001e09bd08a..fc762463be311 100644
+--- a/make/common/JdkNativeCompilation.gmk
++++ b/make/common/JdkNativeCompilation.gmk
+@@ -39,7 +39,7 @@ ifeq ($(call isCompiler, gcc), true)
+   SetSharedLibraryOrigin = \
+       -Wl,-z,origin -Wl,-rpath,\$(DOLLAR)ORIGIN$1 -Wl,--disable-new-dtags
+ else ifeq ($(call isCompiler, clang), true)
+-  ifeq ($(call isTargetOs, macosx), true)
++  ifeq ($(call isTargetOs, macosx ios), true)
+     SetExecutableOrigin = \
+         -Wl,-rpath,@loader_path$(or $1,/.)
+     SetSharedLibraryOrigin = \
+@@ -63,6 +63,7 @@ else ifeq ($(call isCompiler, clang), true)
+       SetSharedLibraryOrigin = \
+           -Wl,-z,origin -Wl,-rpath,\$(DOLLAR)ORIGIN$1
+     endif
++
+   endif
+ else ifeq ($(call isCompiler, microsoft), true)
+   SetExecutableOrigin =
+@@ -77,6 +78,18 @@ FindSrcDirsForComponent += \
+       $(TOPDIR)/src/$(strip $1)/$(OPENJDK_TARGET_OS_TYPE)/native/$(strip $2) \
+       $(TOPDIR)/src/$(strip $1)/share/native/$(strip $2)))
+ 
++ifeq ($(OPENJDK_TARGET_OS), android)
++    FindSrcDirsForComponent += \
++        $(call uniq, $(wildcard \
++            $(TOPDIR)/src/$(strip $1)/linux/native/$(strip $2)))
++endif
++
++ifeq ($(OPENJDK_TARGET_OS), ios)
++    FindSrcDirsForComponent += \
++        $(call uniq, $(wildcard \
++            $(TOPDIR)/src/$(strip $1)/macosx/native/$(strip $2)))
++endif
++
+ # Find a library. Used for declaring dependencies on libraries in different
+ # modules.
+ # Param 1 - module name
+diff --git a/make/common/Modules.gmk b/make/common/Modules.gmk
+index f40921e243474..ae72f1c65e204 100644
+--- a/make/common/Modules.gmk
++++ b/make/common/Modules.gmk
+@@ -55,7 +55,7 @@ ifeq ($(INCLUDE_SA), false)
+ endif
+ 
+ # jpackage is only on windows, macosx, and linux
+-ifeq ($(call isTargetOs, windows macosx linux), false)
++ifeq ($(call isTargetOs, windows macosx linux android ios), false)
+   MODULES_FILTER += jdk.jpackage
+ endif
+ 
+@@ -82,6 +82,12 @@ SRC_SUBDIRS += $(OPENJDK_TARGET_OS)/classes
+ ifneq ($(OPENJDK_TARGET_OS), $(OPENJDK_TARGET_OS_TYPE))
+   SRC_SUBDIRS += $(OPENJDK_TARGET_OS_TYPE)/classes
+ endif
++ifeq ($(OPENJDK_TARGET_OS), android)
++  SRC_SUBDIRS += linux/classes
++endif
++ifeq ($(OPENJDK_TARGET_OS), ios)
++  SRC_SUBDIRS += macosx/classes
++endif
+ SRC_SUBDIRS += share/classes
+ 
+ SPEC_SUBDIRS += share/specs
+diff --git a/make/common/modules/GensrcProperties.gmk b/make/common/modules/GensrcProperties.gmk
+index 4d4fc0460f062..fdec626878993 100644
+--- a/make/common/modules/GensrcProperties.gmk
++++ b/make/common/modules/GensrcProperties.gmk
+@@ -99,6 +99,11 @@ define SetupCompilePropertiesBody
+       $$(subst /$(OPENJDK_TARGET_OS_TYPE)/classes,, \
+       $$(subst /share/classes,, $$($1_SRC_FILES))))))
+ 
++ifeq ($(call isTargetOs, android), true)
++  # Also strip /linux/classes if present
++  $1_JAVAS := $$(subst /linux/classes,, $$($1_JAVAS))
++endif
++
+   # Generate the package dirs for the to be generated java files. Sort to remove
+   # duplicates.
+   $1_DIRS := $$(sort $$(dir $$($1_JAVAS)))
+diff --git a/make/common/modules/LauncherCommon.gmk b/make/common/modules/LauncherCommon.gmk
+index 8d45142ef4aaf..8e085e3e30ce7 100644
+--- a/make/common/modules/LauncherCommon.gmk
++++ b/make/common/modules/LauncherCommon.gmk
+@@ -52,6 +52,14 @@ JAVA_MANIFEST := $(TOPDIR)/src/java.base/windows/native/launcher/java.manifest
+ INCLUDED_LAUNCHERS_FILE := $(SUPPORT_OUTPUTDIR)/modules_static-launchers/$(MODULE)/module-included-launchers.txt
+ INCLUDED_LAUNCHERS :=
+ 
++ifeq ($(call isTargetOs, android), true)
++  LAUNCHER_CFLAGS += -I$(TOPDIR)/src/java.base/linux/native/libjli
++endif
++
++ifeq ($(call isTargetOs, ios), true)
++  LAUNCHER_CFLAGS += -I$(TOPDIR)/src/java.base/macos/native/libjli
++endif
++
+ ################################################################################
+ # Build standard launcher.
+ 
+@@ -124,7 +132,7 @@ define SetupBuildLauncherBody
+         -DjavaLauncherArgs=$$(subst $$(SPACE),||||,$$($1_PREFIXED_JAVA_ARGS))
+   endif
+ 
+-  ifeq ($(call isTargetOs, macosx), true)
++  ifeq ($(call isTargetOs, macosx ios), true)
+     ifeq ($$($1_MACOSX_PRIVILEGED), true)
+       $1_PLIST_EXTRA := <key>SecTaskAccess</key><string>allowed</string>
+     endif
+@@ -181,7 +189,7 @@ define SetupBuildLauncherBody
+       DISABLED_WARNINGS_gcc := unused-function unused-variable, \
+       DISABLED_WARNINGS_clang := unused-function, \
+       LDFLAGS := $$($1_LDFL
+cketOptions.java
 +++ b/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
 @@ -402,6 +402,8 @@ private static PlatformSocketOptions newInstance(String cn) {
  
