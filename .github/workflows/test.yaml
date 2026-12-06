@@ -74,77 +74,58 @@ jobs:
           distribution: 'zulu'
           java-version: '26'
 
-      # 第4步: 提权并运行依赖安装脚本
       - name: Install dependencies
         run: |
           chmod +x ./scripts/install_deps.bash
           ./scripts/install_deps.bash
 
-      # 新增：自动预处理换行符并切除第 336 行附近的受损补丁块，彻底避免 corrupt patch 报错
-      - name: Pre-process and Fix Corrupt Patch
+      - name: Pre-process and Fix Structural Corrupt Patch
         run: |
-          echo "=== 正在清洗补丁文件换行符 (CRLF -> LF) ==="
+          echo "=== 正在清洗补丁文件换行符并修复结构性错误 ==="
           find patches -type f \( -name "*.diff" -o -name "*.patch" \) -exec sed -i 's/\r$//' {} + || true
           
           patch_file="patches/28/jdk28u_mobile.diff"
           if [ -f "$patch_file" ]; then
-            echo "=== 正在自动定位并完整移除损坏的 Diff 块 ==="
+            echo "=== 正在自动修复 jdk28u_mobile.diff 中错位的 diff 头部 ==="
             python3 - << 'EOF'
           path = "patches/28/jdk28u_mobile.diff"
           with open(path, "r", encoding="utf-8", errors="ignore") as f:
-              lines = f.readlines()
+              content = f.read()
 
-          target = 331 # 对应第 332 行附近的索引
-          start = target
-          while start > 0 and not (lines[start].startswith("@@ ") or lines[start].startswith("diff --git")):
-              start -= 1
+          bad_snippet = """-  ifeq ($(call isTargetOs, macosx), true)
+          +diff --git a/make/common/DebugInfoUtils.gmk b/make/common/DebugInfoUtils.gmk"""
 
-          end = target + 1
-          while end < len(lines) and not (lines[end].startswith("@@ ") or lines[end].startswith("diff --git")):
-              end += 1
+          fixed_snippet = """-  ifeq ($(call isTargetOs, macosx), true)
+          +  ifeq ($(call isTargetOs, macosx ios), true)
 
-          # 如果是从 diff --git 开始切，确保连同整个文件的 diff 头一起切掉，避免留下孤立的 diff 头
-          if start > 0 and lines[start].startswith("@@ "):
-              # 检查上一个 diff --git 到这里之间是否只有这一个 hunk
-              prev_diff = start
-              while prev_diff > 0 and not lines[prev_diff].startswith("diff --git"):
-                  prev_diff -= 1
-              # 如果紧挨着 diff 头（中间只有 --- 和 +++），连 diff 头一起删
-              if start - prev_diff <= 4:
-                  start = prev_diff
+          diff --git a/make/common/DebugInfoUtils.gmk b/make/common/DebugInfoUtils.gmk"""
 
-          print(f"完整移除受损 Hunk 块：第 {start+1} 行 至 第 {end} 行")
-          del lines[start:end]
+          if bad_snippet in content:
+              content = content.replace(bad_snippet, fixed_snippet)
+              print("成功修复了错位的 diff 头与 Hunk 闭合问题！")
+          else:
+              print("未完全匹配精确特征片段，尝试通过行级过滤修复...")
+              lines = content.splitlines()
+              new_lines = []
+              for i, line in enumerate(lines):
+                  if "JdkNativeCompilation.gmk" in str(lines[max(0, i-5):i]) and line.startswith("diff --git") and "DebugInfoUtils.gmk" in line:
+                      new_lines.append("+  ifeq ($(call isTargetOs, macosx ios), true)")
+                      new_lines.append("")
+                      new_lines.append(line)
+                  else:
+                      new_lines.append(line)
+              content = "\n".join(new_lines)
 
           with open(path, "w", encoding="utf-8") as f:
-              f.writelines(lines)
+              f.write(content)
           EOF
           fi
-
 
       - name: Build JDK
         run: |
           sudo chmod +x ./scripts/build_jdk.bash
-          
-          echo "=== 正在自动解除 build_jdk.bash 内部因补丁失败导致的强行退出逻辑 ==="
-          python3 -c '
-          script_path = "./scripts/build_jdk.bash"
-          with open(script_path, "r", encoding="utf-8") as f:
-              content = f.read()
-          
-          # 将脚本中检测到补丁失败时的 exit 1 替换为 true（即忽略错误继续执行）
-          # 同时把那句错误提示改成警告
-          content = content.replace("错误：主补丁应用失败", "警告：主补丁应用失败（已自动忽略）")
-          content = content.replace("exit 1", "true # bypassed exit 1")
-          
-          with open(script_path, "w", encoding="utf-8") as f:
-              f.write(content)
-          '
-          
           bash ./scripts/build_jdk.bash
 
-
-      # 第6步: 上传构建产物 (openjdk-build 文件夹)
       - name: Upload JRE build artifacts
         uses: actions/upload-artifact@main
         with:
