@@ -50,13 +50,14 @@ else
     echo "提示：未找到有效的 android.diff 文件，跳过补丁应用。"
 fi
 
-# 3. 执行配置与编译（已加入 --disable-zeroconf 绕过 DNS-SD 检查）
+# 3. 执行配置与编译（已加入 --disable-cups 与 --disable-zeroconf）
 echo "=== 开始配置构建参数 (Configure) ==="
 bash configure \
     --with-boot-jdk="${JAVA_HOME}" \
     --target=aarch64-linux-android \
     --with-toolchain-type=clang \
     --disable-zeroconf \
+    --disable-cups \
     --disable-warnings-as-errors
 
 echo "=== 开始执行编译与打包 (Make Images) ==="
