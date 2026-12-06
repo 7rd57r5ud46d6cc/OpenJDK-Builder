@@ -1,6 +1,7 @@
 #!/bin/bash
 set -e
-​export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+​PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+export PATH
 ​source ./scripts/utils.bash
 ​cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig {DEPS_INCLUDE_DIR} || true
@@ -20,13 +21,16 @@ fi
 PrintConfigurationInfo
 echo ""
 ​if [[ "{TARGET_JAVA_VERSION}" = "latest" ]] || [[ "{TARGET_JAVA_VERSION}" = "{LATEST_JAVA_VERSION}" ]] || [[ "{TARGET_JAVA_VERSION}" = "main" ]] \vert{}\vert{} [[ "{TARGET_JAVA_VERSION}" = "dev" ]]; then
-export VERSION_PRE="ea"
+VERSION_PRE="ea"
+export VERSION_PRE
 DEBUG_SYMBOLS_LEVEL="1"
 elif [[ "{TARGET_JAVA_VERSION}" -ge 27 ]]; then
-export VERSION_PRE="beta"
+VERSION_PRE="beta"
+export VERSION_PRE
 DEBUG_SYMBOLS_LEVEL="1"
 else
-export VERSION_PRE="Android"
+VERSION_PRE="Android"
+export VERSION_PRE
 DEBUG_SYMBOLS_LEVEL=""
 fi
 ​bash ./configure 
