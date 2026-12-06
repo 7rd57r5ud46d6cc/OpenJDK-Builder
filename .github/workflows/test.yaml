@@ -7,7 +7,7 @@ branches: [ main, master ]
 workflow_dispatch:
 inputs:
 java_version:
-description: 'JDK 版本（push/PR 时自动用 28）'
+description: 'JDK 版本'
 required: true
 default: '28'
 type: choice
@@ -15,7 +15,7 @@ options:
 - '28'
 - '26'
 target_arch:
-description: '目标架构（push/PR 时自动用 arm64）'
+description: '目标架构'
 required: true
 default: 'arm64'
 type: choice
