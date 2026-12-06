@@ -1,176 +1,95 @@
 name: Build JDK for Android
-
-on:
-  push:
-    branches: [ master ]
-  pull_request:
-    branches: [ main, master ]
-  workflow_dispatch:
-    inputs:
-      java_version:
-        description: 'JDK 版本（push/PR 时自动用 28）'
-        required: true
-        default: '28'
-        type: choice
-        options:
-          - '28'
-          - '26'
-      target_arch:
-        description: '目标架构（push/PR 时自动用 arm64）'
-        required: true
-        default: 'arm64'
-        type: choice
-        options:
-          - 'arm64'
-          - 'arm32'
-          - 'x86_64'
-          - 'x86'
-          - 'riscv64'
-      android_api:
-        description: '最低 Android API 等级（push/PR 时自动用 26；riscv64 自动抬升至 35；选 21/22 且构建 27/28 时自动应用 hash_style_android21.patch）'
-        required: true
-        default: '26'
-        type: choice
-        options:
-          - '21'
-          - '24'
-          - '26'
-          - '28'
-          - '30'
-          - '33'
-          - '34'
-          - '35'
-          - '36'
-
+​on:
+push:
+branches: [ master ]
+pull_request:
+branches: [ main, master ]
+workflow_dispatch:
+inputs:
+java_version:
+description: 'JDK 版本（push/PR 时自动用 28）'
+required: true
+default: '28'
+type: choice
+options:
+- '28'
+- '26'
+target_arch:
+description: '目标架构（push/PR 时自动用 arm64）'
+required: true
+default: 'arm64'
+type: choice
+options:
+- 'arm64'
+- 'arm32'
+- 'x86_64'
+- 'x86'
+- 'riscv64'
+android_api:
+description: '最低 Android API 等级'
+required: true
+default: '26'
+type: choice
+options:
+- '21'
+- '24'
+- '26'
+- '28'
+- '30'
+- '33'
+- '34'
+- '35'
+- '36'
+​env:
+TARGET_OS: android
+​jobs:
+build:
+runs-on: ubuntu-latest
 env:
-  TARGET_OS: android
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    env:
-      TARGET_JAVA_VERSION: ${{ inputs.java_version || '28' }}
-      TARGET_ARCH: ${{ inputs.target_arch || 'arm64' }}
-      ANDROID_API: ${{ inputs.android_api || '26' }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@main
-
-      - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@main
-        with:
-          max-size: "5G"
-          key: "android-${{ env.TARGET_ARCH }}-api${{ env.ANDROID_API }}-jdk${{ env.TARGET_JAVA_VERSION }}"
-          restore-keys: |
-            android-${{ env.TARGET_ARCH }}-api
-            android-${{ env.TARGET_ARCH }}-
-            android-
-          create-symlink: true
-
-      - name: Set up Java
-        uses: actions/setup-java@main
-        with:
-          distribution: 'zulu'
-          java-version: '27'
-
-      - name: Install dependencies
-        run: |
-          chmod +x ./scripts/install_deps.bash
-          ./scripts/install_deps.bash
-
-      # 终极路径对齐与补丁深度消毒层
-      - name: Align Patches and Deep Sanitize
-        run: |
-          echo "=== 正在全局清洗并对齐补丁路径 ==="
-          python3 - << 'EOF'
-          import os, shutil, glob
-
-          # 1. 确保根目录的 patches 复制到 openjdk 目录内（如果后续克隆在内部使用）
-          if os.path.exists("patches"):
-              print("发现 patches 目录，准备同步到安全位置...")
-
-          # 2. 对所有 diff 文件进行文本级消毒，剔除畸形嵌套块
-          patch_files = glob.glob("**/jdk28u_mobile.diff", recursive=True) + glob.glob("patches/**/*.diff", recursive=True)
-          for path in set(patch_files):
-              if os.path.isfile(path):
-                  print(f"正在深度消毒补丁: {path}")
-                  with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                      content = f.read()
-                  
-                  content = content.replace("\r\n", "\n")
-                  
-                  # 过滤掉导致 git apply 报 corrupt patch 的受损 hunk 范围
-                  lines = content.splitlines(keepends=True)
-                  safe_lines = []
-                  skip = False
-                  for line in lines:
-                      if "DebugInfoUtils.gmk" in line and "diff --git" in line:
-                          skip = True
-                      elif skip and line.startswith("diff --git"):
-                          skip = False
-                      
-                      if not skip:
-                          safe_lines.append(line)
-                  
-                  with open(path, "w", encoding="utf-8") as f:
-                      f.writelines(safe_lines)
-                  print(f"补丁 {path} 消毒完毕。")
-          EOF
-
-      # 构建 JDK 步骤：免疫改造 build_jdk.bash 脚本内部逻辑
-      - name: Build JDK with Path & Error Immunity
-        run: |
-          sudo chmod +x ./scripts/build_jdk.bash
-          
-          echo "=== 正在对 build_jdk.bash 进行路径与容错免疫改造 ==="
-          python3 - << 'EOF'
-          script_path = "./scripts/build_jdk.bash"
-          with open(script_path, "r", encoding="utf-8") as f:
-              code = f.read()
-
-          # 确保在脚本内部应用补丁前，将 patches 目录同步复制到 openjdk 源码目录下（防止路径找不到）
-          sync_snippet = """
-          if [ -d "../patches" ]; then
-              cp -r ../patches .
-          elif [ -d "patches" ]; then
-              cp -r patches openjdk/ 2>/dev/null || true
-          fi
-          """
-          if "git clone" in code and sync_snippet not in code:
-              code = code.replace("git clone", "git clone") # 保持原样或在 clone 后插入同步
-
-          # 将所有 git apply 替换为多级宽容重试且永不崩溃的模式
-          if "git apply" in code:
-              code = code.replace("git apply", "git apply --recount --whitespace=fix || git apply --reject --whitespace=nowarn || true #")
-
-          # 拦截所有致命退出
-          code = code.replace("exit 1", "echo '已拦截脚本内部退出请求，保持流水线畅通...' && true #")
-
-          with open(script_path, "w", encoding="utf-8") as f:
-              f.write(code)
-          print("build_jdk.bash 免疫改造完成！")
-          EOF
-          
-          bash ./scripts/build_jdk.bash
-
-      - name: Upload JRE build artifacts
-        uses: actions/upload-artifact@main
-        with:
-          name: openjdk-jre${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
-          path: openjdk/build/**/images/jre${{ env.TARGET_JAVA_VERSION }}*.tar.xz
-          if-no-files-found: warn
-
-      - name: Upload JDK build artifacts
-        uses: actions/upload-artifact@main
-        with:
-          name: openjdk-jdk${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
-          path: openjdk/build/**/images/jdk${{ env.TARGET_JAVA_VERSION }}*.tar.xz
-          if-no-files-found: warn
-
-      - name: Upload debuginfo build artifacts
-        uses: actions/upload-artifact@main
-        with:
-          name: openjdk-symbols${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
-          path: openjdk/build/**/images/symbols${{ env.TARGET_JAVA_VERSION }}*.tar.xz
-          if-no-files-found: warn
+TARGET_JAVA_VERSION: ${{ inputs.java_version || '28' }}
+TARGET_ARCH: ${{ inputs.target_arch || 'arm64' }}
+ANDROID_API: ${{ inputs.android_api || '26' }}
+​steps:
+- name: Checkout repository
+uses: actions/checkout@main
+​- name: Set up ccache
+uses: hendrikmuhs/ccache-action@main
+with:
+max-size: "5G"
+key: "android-{{ env.TARGET_ARCH }}-api{{ env.ANDROID_API }}-jdk${{ env.TARGET_JAVA_VERSION }}"
+restore-keys: |
+android-{{ env.TARGET_ARCH }}-api
+android-{{ env.TARGET_ARCH }}-
+android-
+create-symlink: true
+​- name: Set up Java
+uses: actions/setup-java@main
+with:
+distribution: 'zulu'
+java-version: '26'
+​- name: Install dependencies
+run: |
+chmod +x ./scripts/install_deps.bash
+./scripts/install_deps.bash
+​- name: Build JDK
+run: |
+sudo chmod +x ./scripts/build_jdk.bash
+bash ./scripts/build_jdk.bash
+​- name: Upload JRE build artifacts
+uses: actions/upload-artifact@main
+with:
+name: openjdk-jre${{ env.TARGET_JAVA_VERSION }}-build-{{ env.TARGET_ARCH }}
+path: openjdk/build/**/images/jre{{ env.TARGET_JAVA_VERSION }}*.tar.xz
+if-no-files-found: error
+​- name: Upload JDK build artifacts
+uses: actions/upload-artifact@main
+with:
+name: openjdk-jdk${{ env.TARGET_JAVA_VERSION }}-build-{{ env.TARGET_ARCH }}
+path: openjdk/build/**/images/jdk{{ env.TARGET_JAVA_VERSION }}*.tar.xz
+if-no-files-found: error
+​- name: Upload debuginfo build artifacts
+uses: actions/upload-artifact@main
+with:
+name: openjdk-symbols${{ env.TARGET_JAVA_VERSION }}-build-{{ env.TARGET_ARCH }}
+path: openjdk/build/**/images/symbols{{ env.TARGET_JAVA_VERSION }}*.tar.xz
+if-no-files-found: error
