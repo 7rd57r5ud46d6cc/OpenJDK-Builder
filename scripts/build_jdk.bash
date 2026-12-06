@@ -22,7 +22,7 @@ cd ${CURRENT_DIR}/openjdk
 
 if [ "${TARGET_OS}" = "android" ] && [ -f "${CURRENT_DIR}/patches/28/android.diff" ] && [ -s "${CURRENT_DIR}/patches/28/android.diff" ]; then
   sed -i -e 's/\r//' "${CURRENT_DIR}/patches/28/android.diff"
-  git apply --recount --whitespace=fix "${CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/android.diff"
+  git apply --recount --ignore-whitespace --whitespace=fix "${CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/android.diff"
 fi
 
 echo ""
