@@ -4,7 +4,6 @@ set +e
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 # 1. 强制清理上次残留，防止 clone 失败
-rm -rf ${PWD}/openjdk
 
 # 2. 强制优先使用稳定的 NDK r27
 if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
