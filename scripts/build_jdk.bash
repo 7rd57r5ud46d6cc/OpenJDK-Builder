@@ -1,31 +1,104 @@
 #!/bin/bash
 set -e
-​echo "=== 1. 检查并拉取 OpenJDK 28 源码 ==="
-if [ ! -d "openjdk" ]; then
-echo "未检测到 openjdk 源码目录，正在从官方仓库克隆 OpenJDK 28 (jdk-28+...)..."
-git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
-else
-echo "检测到已有 openjdk 目录，跳过克隆。"
+source ./scripts/utils.bash
+​cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR}
+cp -R /usr/include/fontconfig {DEPS_INCLUDE_DIR}
+cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH}{NDK_TOOLCHAIN}
+​Set_C_CPPFLAGS -DLE_STANDALONE
+​chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
+chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
+​cd_to_script_dir
+bash ./clone_jdk.bash
+bash ./apply_jdk_patches.bash || true
+cd ${CURRENT_DIR}/openjdk
+​额外确保应用我们拆分出来的 android.diff / ios.diff 独立补丁
+​if [ "{TARGET_OS}" = "android" ] && [ -f "{CURRENT_DIR}/patches/28/android.diff" ] && [ -s "{CURRENT_DIR}/patches/28/android.diff" ]; then
+echo "正在应用独立 Android 补丁..."
+sed -i -e 's/\r//' "{CURRENT_DIR}/patches/28/android.diff"
+git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "{CURRENT_DIR}/patches/28/android.diff" || true
+elif [ "{TARGET_OS}" = "ios" ] && [ -f "{CURRENT_DIR}/patches/28/ios.diff" ] && [ -s "{CURRENT_DIR}/patches/28/ios.diff" ]; then
+echo "正在应用独立 iOS 补丁..."
+sed -i -e 's/\r$//' "{CURRENT_DIR}/patches/28/ios.diff"
+git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/ios.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/ios.diff" || true
 fi
-​cd openjdk
-echo "成功进入 OpenJDK 源码目录: $(pwd)"
-​echo "=== 2. 检查并应用 Android 移动端补丁 ==="
-PATCH_PATH="../patches/28/android.diff"
-​if [ -f "$PATCH_PATH" ] && [ -s "PATCH_PATH" ]; then
-sed -i -e 's/\r//' "$PATCH_PATH"
-git apply --recount --whitespace=fix "$PATCH_PATH" || git apply --reject --whitespace=nowarn "$PATCH_PATH" || echo "警告：部分补丁应用失败，尝试继续..."
-echo "补丁应用尝试完成。"
+​echo ""
+PrintConfigurationInfo
+echo ""
+​if [[ "{TARGET_JAVA_VERSION}" = "latest" ]] || [[ "{TARGET_JAVA_VERSION}" = "{LATEST_JAVA_VERSION}" ]] || [[ "{TARGET_JAVA_VERSION}" = "main" ]] \vert{}\vert{} [[ "{TARGET_JAVA_VERSION}" = "dev" ]]; then
+export VERSION_PRE="ea"
+DEBUG_SYMBOLS_LEVEL="1"
+elif [[ "{TARGET_JAVA_VERSION}" -ge 27 ]]; then
+export VERSION_PRE="beta"
+DEBUG_SYMBOLS_LEVEL="1"
 else
-echo "提示：未找到有效的 android.diff 文件或文件为空，跳过补丁应用。"
+export VERSION_PRE="Android"
+DEBUG_SYMBOLS_LEVEL=""
 fi
-​echo "=== 3. 开始配置构建参数 (Configure) ==="
-bash configure 
---with-boot-jdk="${JAVA_HOME}" 
---target=aarch64-linux-android 
---with-toolchain-type=clang 
---disable-zeroconf 
---disable-cups 
---disable-warnings-as-errors
-​echo "=== 4. 开始执行编译与打包 (Make Images) ==="
-make images
-​echo "=== 编译流程全部完成 ==="
+​bash ./configure 
+--with-version-pre="{VERSION_PRE}" \
+--with-vendor-name="OpenJDK" \
+--with-version-opt="{GITHUB_ACTOR}-{GITHUB_SHA}" \
+--with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
+--with-vendor-vm-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
+--with-vendor-version-string="OpenJDK-built-with-aaaapai-OpenJDK-Builder" \
+--with-vendor-url="https://github.com/openjdk/" \
+--with-conf-name="{TARGET}" 
+--build="x86_64-pc-linux-gnu" 
+--host="{TARGET}" \
+--target="{TARGET}" 
+--with-boot-jdk-jvmargs="-Xms3G -Xmx3G -XX:+UseThreadPriorities -XX:MetaspaceSize=256M -XX:+UseG1GC -XX:+DisableExplicitGC -XX:+TieredCompilation" 
+--with-jvm-variants="server" 
+--with-jvm-features="" 
+--with-external-symbols-in-bundles=none 
+--disable-precompiled-headers 
+--enable-option-checking=fatal 
+--enable-linktime-gc 
+--disable-warnings-as-errors 
+--enable-headless-only=yes 
+--with-debug-level={JDK_DEBUG_LEVEL} \
+${DEBUG_SYMBOLS_LEVEL:+--with-native-debug-symbols-level=${DEBUG_SYMBOLS_LEVEL}} \
+--with-fontconfig-include="{DEPS_INCLUDE_DIR}" 
+--with-devkit="{NDK_TOOLCHAIN}" \
+--with-debug-level={JDK_DEBUG_LEVEL} 
+--with-cups-include="{CUPS_DIR}" \
+--with-extra-cflags="{CFLAGS}" 
+--with-extra-cxxflags="{CFLAGS}" \
+--with-extra-ldflags="{LDFLAGS}" 
+--with-freetype-include="{FREETYPE_DIR}/include/freetype2" \
+--with-freetype-lib="{FREETYPE_DIR}/lib" 
+--x-libraries="{DEPS_LIB_DIR}" \
+--with-toolchain-type=clang \
+--x-includes="{DEPS_INCLUDE_DIR}/X11" 
+OBJDUMP="{OBJDUMP}" \
+STRIP="{STRIP}" 
+NM="{NM}" \
+AR="{AR}" 
+RANLIB="{RANLIB}" \
+BUILD_OBJDUMP="{OBJDUMP}" 
+BUILD_OBJCOPY="{OBJCOPY}" \
+BUILD_NM="{NM}" 
+BUILD_AR="{AR}" \
+BUILD_CC="{CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang" 
+BUILD_CXX="{CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++" \
+CXXFILT="llvm-cxxfilt" \
+--disable-full-docs \
+--enable-javac-server \
+--with-memory-size=3072 \
+--with-jobs=6 || \
+error_code=?
+​if [[ "$error_code" -ne 0 ]]; then
+echo "\n\nCONFIGURE ERROR $error_code , config.log:"
+cat config.log
+exit $error_code
+fi
+​cd ./build/{TARGET}
+make JOBS=6 images || \
+error_code=?
+​if [[ "${error_code}" -ne 0 ]]; then
+echo "Build failure, exited with code ${error_code}."
+make JOBS=6 images
+fi
+​cd ${CURRENT_DIR}
+cd_to_script_dir
+bash ./remove_debuginfo.bash
+bash ./pack_java.bash
