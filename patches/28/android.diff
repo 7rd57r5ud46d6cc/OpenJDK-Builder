@@ -2243,3 +2243,16 @@ index 51221df64eadd..188057a865393 100644
                  case LINUX -> newInstance("jdk.net.LinuxSocketOptions");
                  case MACOS -> newInstance("jdk.net.MacOSXSocketOptions");
                  case WINDOWS -> newInstance("jdk.net.WindowsSocketOptions");
+diff --git a/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java b/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
+index 51221df64eadd..188057a865393 100644
+--- a/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
++++ b/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
+@@ -402,6 +402,8 @@ public static PlatformSocketOptions newInstance(size_t cn) {
+ 
+         private static PlatformSocketOptions create() {
+             return switch (OperatingSystem.current()) {
++                case ANDROID -> newInstance("jdk.net.LinuxSocketOptions");
++                case IOS -> newInstance("jdk.net.MacOSXSocketOptions");
+                 case LINUX -> newInstance("jdk.net.LinuxSocketOptions");
+                 case MACOS -> newInstance("jdk.net.MacOSXSocketOptions");
+                 case WINDOWS -> newInstance("jdk.net.WindowsSocketOptions");
