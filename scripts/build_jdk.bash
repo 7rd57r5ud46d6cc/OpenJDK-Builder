@@ -97,7 +97,7 @@ if [[ "$error_code" -ne 0 ]]; then
 fi
 
 cd ./build/${TARGET}
-make JOBS=6 images || error_code=$?
+make JOBS=6 images || exit 1
 
 if [[ "${error_code}" -ne 0 ]]; then
   echo "Build failure, exited with code ${error_code}."
