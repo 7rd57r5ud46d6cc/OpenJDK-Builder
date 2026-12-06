@@ -16,7 +16,7 @@ chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
 cd_to_script_dir
 bash ./clone_jdk.bash
-bash ./apply_jdk_patches.bash
+bash ./apply_jdk_patches.bash || true
 
 cd ${CURRENT_DIR}/openjdk
 
