@@ -60,7 +60,13 @@ set -e
 echo "=== 开始执行 OpenJDK Android 编译脚本 ==="
 
 # 1. 确保在应用补丁前对齐环境与换行符
-patch_file="patches/28/jdk28u_mobile.diff"
+
+if [ "$TARGET_OS" = "android" ]; then
+    patch_file="patches/28/android.diff"
+else
+    patch_file="patches/28/ios.diff"
+fi
+
 if [ -f "$patch_file" ]; then
     echo "=== 正在检查并应用主移动端适配补丁: $patch_file ==="
     
