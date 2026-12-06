@@ -5,29 +5,39 @@ echo "=== 检查当前工作目录与结构 ==="
 pwd
 ls -la
 
-# 1. 多策略寻找 OpenJDK 源码目录
+# 1. 严格排除辅助目录，寻找真正的 OpenJDK 源码目录
 SRC_DIR=""
 for dir in openjdk jdk jdk28u openjdk-28 source src; do
     if [ -d "$dir" ] && [ -f "$dir/configure" ]; then
-        SRC_DIR="$dir"
-        break
+        # 确保不是第三方辅助库目录
+        if [[ "$dir" != "cups" && "$dir" != "freetype" && "$dir" != "libiconv" && "$dir" != "wrapper" ]]; then
+            SRC_DIR="$dir"
+            break
+        fi
     fi
 done
 
-if [ -z "$SRC_DIR" ] && [ -f "./configure" ]; then
+# 如果常见子目录未命中，检查根目录是否为 OpenJDK 源码（必须包含 make/autoconf 目录）
+if [ -z "$SRC_DIR" ] && [ -f "./configure" ] && [ -d "./make/autoconf" ]; then
     SRC_DIR="."
 fi
 
+# 最后的安全兜底：全局查找 configure，但绝对排除辅助目录
 if [ -z "$SRC_DIR" ]; then
-    SRC_DIR=$(find . -maxdepth 3 -name "configure" -type f ! -path "*/freetype/*" -exec dirname {} \; | head -n 1)
+    SRC_DIR=$(find . -maxdepth 2 -name "configure" -type f \
+        ! -path "*/cups/*" \
+        ! -path "*/freetype/*" \
+        ! -path "*/libiconv/*" \
+        ! -path "*/wrapper/*" \
+        -exec dirname {} \; | head -n 1)
 fi
 
 if [ -z "$SRC_DIR" ] || [ "$SRC_DIR" = "null" ]; then
-    echo "警告：未自动检测到明确的子目录，强制回退至当前根目录执行。"
-    SRC_DIR="."
+    echo "错误：未能正确找到 OpenJDK 源码目录！"
+    exit 1
 fi
 
-echo "成功锁定 OpenJDK 源码目录: $SRC_DIR"
+echo "成功锁定真正的 OpenJDK 源码目录: $SRC_DIR"
 cd "$SRC_DIR"
 
 # 2. 自动适配补丁文件的相对路径
@@ -50,7 +60,7 @@ else
     echo "提示：未找到有效的 android.diff 文件，跳过补丁应用。"
 fi
 
-# 3. 执行配置与编译（已加入 --disable-cups 与 --disable-zeroconf）
+# 3. 执行配置与编译
 echo "=== 开始配置构建参数 (Configure) ==="
 bash configure \
     --with-boot-jdk="${JAVA_HOME}" \
