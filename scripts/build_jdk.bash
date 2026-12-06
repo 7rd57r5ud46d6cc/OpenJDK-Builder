@@ -3,7 +3,7 @@ set +e
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 强制优先使用稳定的 NDK r27，避免 utils.bash 自动抓取不兼容的 NDK 30
+# 1. 强制优先使用稳定的 NDK r27，避免 utils.bash 自动抓取不兼容的 NDK 30
 if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
     export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
     export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -12,14 +12,11 @@ if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
     export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 fi
 
-# 清理旧目录，防冲突
-rm -rf ${PWD}/openjdk ${PWD}/jdk
-
-# 偷梁换柱防内鬼
+# 防内鬼：替换 utils.bash 里硬编码的 NDK 30
 sed -i 's/30.0.16248370/27.2.12479018/g' scripts/utils.bash || true
 source ./scripts/utils.bash
 
-# 再次强制覆盖，确保 configure 绝对拿到 r27
+# 再次强制覆盖 NDK_TOOLCHAIN 变量
 export NDK_TOOLCHAIN="/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64"
 
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
@@ -31,21 +28,12 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-cd_to_script_dir
+# ================= 2. 暴力克隆，拒绝任何路径误会 =================
+cd ${CURRENT_DIR} || exit 1
+rm -rf openjdk jdk
 
-# ================= 鲁棒的 JDK 克隆与目录检查逻辑 =================
-echo "正在克隆 JDK 源码..."
-bash ./clone_jdk.bash || true
-
-# 检查可能存在的各种克隆目录形态并统一重命名/移动到 openjdk
-if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
-    for candidate in "openjdk" "jdk" "jdk-jdk" "jdk29" "jdk28"; do
-        if [ -d "${CURRENT_DIR}/${candidate}" ] && [ "${candidate}" != "openjdk" ]; then
-            mv "${CURRENT_DIR}/${candidate}" "${CURRENT_DIR}/openjdk"
-            break
-        fi
-    done
-fi
+echo "正在克隆 JDK 源码到 openjdk 目录..."
+git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 # 最终绝对路径确认
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
@@ -54,9 +42,9 @@ if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
     exit 1
 fi
 echo "✅ 成功进入 openjdk 源码目录"
-cd ${CURRENT_DIR}/openjdk
-# =================================================================
+cd ${CURRENT_DIR}/openjdk || exit 1
 
+# ================= 3. 补丁与源码处理 =================
 # 恢复被外部脚本误改坏的原始文件（保命机制）
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp 2>/dev/null || true
@@ -72,7 +60,7 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# 极其精准的 noexcept 清空（转义了括号，确保在 GNU sed 下完美运行）
+# 极其精准的 noexcept 清空
 find src/hotspot -name "forbiddenFunctions*.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g' {} +
 
 echo ""
