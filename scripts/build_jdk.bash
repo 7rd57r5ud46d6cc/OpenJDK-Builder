@@ -3,8 +3,10 @@ set +e
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# ================= 1. NDK 护城河 =================
-# 强制优先使用稳定的 NDK r27，避免 utils.bash 自动抓取不兼容的 NDK 30
+# 1. 强制清理上次残留，防止 clone 失败
+rm -rf ${PWD}/openjdk
+
+# 2. 强制优先使用稳定的 NDK r27
 if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
     export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
     export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -12,11 +14,13 @@ if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
     export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 fi
 
-# 偷梁换柱：防止内部脚本强写 NDK 30
+# 防内鬼：如果 utils.bash 里写死了 30，把它替换掉
 sed -i 's/30.0.16248370/27.2.12479018/g' scripts/utils.bash || true
 source ./scripts/utils.bash
 
-# ================= 2. 环境与源码准备 =================
+# 再次强制覆盖 NDK_TOOLCHAIN 变量
+export NDK_TOOLCHAIN="/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64"
+
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
 cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH} ${NDK_TOOLCHAIN}/devkit.info || true
@@ -28,49 +32,48 @@ chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
 cd_to_script_dir
 bash ./clone_jdk.bash || true
-cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 动态自适应补丁 =================
+# 校验目录
+if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
+    echo "Error: openjdk directory not found after clone!"
+    exit 1
+fi
+cd ${CURRENT_DIR}/openjdk || exit 1
+
+# ================= 核心修复区域 =================
 # 还原可能被外部脚本误改坏的原始文件
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp 2>/dev/null || true
 
 if [ "${TARGET_OS}" = "android" ]; then
-    # 优先寻找当前版本的补丁，如果没有则回退到 28
     PATCH_FILE="${CURRENT_DIR}/patches/${TARGET_JAVA_VERSION}/android.diff"
     if [ ! -f "${PATCH_FILE}" ]; then
-        echo "未找到 patches/${TARGET_JAVA_VERSION} 的专属补丁，自动回退到 patches/28/android.diff"
+        echo "未找到 patches/${TARGET_JAVA_VERSION}，回退到 patches/28/android.diff"
         PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     fi
-
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
         sed -i -e 's/\r//' "${PATCH_FILE}"
-        # 强行应用补丁，允许 .rej
         git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
     fi
 fi
 
-# ================= 4. noexcept 自动抹除 =================
-# 精准清空第二个参数（Noexcept），保留逗号确保宏的 3 个参数个数完整！
+# 精准擦除 noexcept（保留逗号，让宏接收空参数）
 find src/hotspot -name "forbiddenFunctions*.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g' {} +
+# ==============================================
 
 echo ""
 PrintConfigurationInfo
 echo ""
 
-# ================= 5. 版本号判定 =================
-if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "${LATEST_JAVA_VERSION}" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]] || [[ "${TARGET_JAVA_VERSION}" -ge 29 ]]; then
+if [[ "${TARGET_JAVA_VERSION}" -ge 29 ]] || [[ "${TARGET_JAVA_VERSION}" = "latest" ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
-elif [[ "${TARGET_JAVA_VERSION}" -ge 27 ]]; then
+else
    export VERSION_PRE="beta"
    DEBUG_SYMBOLS_LEVEL="1"
-else
-   export VERSION_PRE="Android"
-   DEBUG_SYMBOLS_LEVEL=""
 fi
 
-# ================= 6. Configure 与 Make =================
+# Configure (保证所有参数在同一行连续，不会发生断行错误)
 bash ./configure \
       --with-version-pre="${VERSION_PRE}" \
       --with-vendor-name="OpenJDK" \
@@ -128,7 +131,7 @@ if [[ "$error_code" -ne 0 ]]; then
   exit $error_code
 fi
 
-cd ./build/${TARGET}
+cd ./build/${TARGET} || exit 1
 make JOBS=6 images || error_code=$?
 
 if [[ "${error_code}" -ne 0 ]]; then
