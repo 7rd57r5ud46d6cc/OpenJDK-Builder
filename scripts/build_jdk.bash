@@ -4,25 +4,31 @@ set -e
 echo "=== 检查当前目录与源码位置 ==="
 pwd
 
-# 自动寻找包含 configure 脚本的 OpenJDK 源码目录
+# 严格寻找包含 OpenJDK 特征文件（make/autoconf）的目录，彻底避开 freetype
 SRC_DIR=""
 for dir in . openjdk jdk jdk28u openjdk-28; do
-    if [ -f "$dir/configure" ]; then
+    if [ -d "$dir/make/autoconf" ] || [ -f "$dir/make/autoconf/configure.ac" ]; then
         SRC_DIR="$dir"
         break
     fi
 done
 
 if [ -z "$SRC_DIR" ]; then
-    SRC_DIR=$(find . -maxdepth 2 -name "configure" -type f -exec dirname {} \; | head -n 1)
+    # 通过查找 make/autoconf 目录来精准定位 OpenJDK 根目录
+    SRC_DIR=$(find . -maxdepth 2 -name "autoconf" -type d -path "*/make/autoconf" | sed 's|/make/autoconf||' | head -n 1)
 fi
 
-if [ -z "$SRC_DIR" ]; then
-    echo "错误：找不到包含 configure 脚本的 OpenJDK 源码目录！"
-    exit 1
+# 如果找不到或者误判成了 freetype，则回退检查根目录
+if [ -z "$SRC_DIR" ] || [[ "$SRC_DIR" == *freetype* ]]; then
+    if [ -f "./configure" ] && [ -d "./make/autoconf" ]; then
+        SRC_DIR="."
+    else
+        echo "错误：未能正确找到 OpenJDK 源码目录！"
+        exit 1
+    fi
 fi
 
-echo "成功定位 OpenJDK 源码目录: $SRC_DIR"
+echo "成功定位真正的 OpenJDK 源码目录: $SRC_DIR"
 cd "$SRC_DIR"
 
 # 自动适配补丁文件的相对路径
@@ -46,7 +52,6 @@ else
 fi
 
 echo "=== 开始配置构建参数 (Configure) ==="
-# 使用标准的交叉编译选项替代非法的 --openjdk-target-arch
 bash configure \
     --with-boot-jdk="${JAVA_HOME}" \
     --target=aarch64-linux-android \
