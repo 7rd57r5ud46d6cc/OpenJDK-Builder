@@ -2241,3 +2241,9 @@ index 51221df64eadd..188057a865393 100644
 +                case ANDROID -> newInstance("jdk.net.LinuxSocketOptions");
 +                case IOS -> newInstance("jdk.net.MacOSXSocketOptions");
                  case LINUX -> newInstance("jdk.net.LinuxSocketOptions");
+                 case MACOS -> newInstance("jdk.net.MacOSXSocketOptions");
+                 case WINDOWS -> newInstance("jdk.net.WindowsSocketOptions");
+                 default -> newInstance("jdk.net.PlatformSocketOptions");
+             };
+         }
+     }
