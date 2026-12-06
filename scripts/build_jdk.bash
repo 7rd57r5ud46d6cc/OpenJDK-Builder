@@ -1,11 +1,10 @@
 #!/bin/bash
 set -e
-​SYS_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+​export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
 ​source ./scripts/utils.bash
-​export PATH="{PATH}:{SYS_PATH}"
-​cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR}
-cp -R /usr/include/fontconfig {DEPS_INCLUDE_DIR}
-cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH}{NDK_TOOLCHAIN}
+​cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
+cp -R /usr/include/fontconfig {DEPS_INCLUDE_DIR} || true
+cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH}{NDK_TOOLCHAIN} || true
 ​Set_C_CPPFLAGS -DLE_STANDALONE
 ​chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
@@ -15,10 +14,7 @@ bash ./apply_jdk_patches.bash || true
 cd ${CURRENT_DIR}/openjdk
 ​if [ "{TARGET_OS}" = "android" ] && [ -f "{CURRENT_DIR}/patches/28/android.diff" ] && [ -s "{CURRENT_DIR}/patches/28/android.diff" ]; then
 sed -i -e 's/\r//' "{CURRENT_DIR}/patches/28/android.diff"
-git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "{CURRENT_DIR}/patches/28/android.diff" || true
-elif [ "{TARGET_OS}" = "ios" ] && [ -f "{CURRENT_DIR}/patches/28/ios.diff" ] && [ -s "{CURRENT_DIR}/patches/28/ios.diff" ]; then
-sed -i -e 's/\r$//' "{CURRENT_DIR}/patches/28/ios.diff"
-git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/ios.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/ios.diff" || true
+git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/android.diff" || true
 fi
 ​echo ""
 PrintConfigurationInfo
@@ -58,35 +54,34 @@ fi
 ${DEBUG_SYMBOLS_LEVEL:+--with-native-debug-symbols-level=${DEBUG_SYMBOLS_LEVEL}} \
 --with-fontconfig-include="{DEPS_INCLUDE_DIR}" 
 --with-devkit="{NDK_TOOLCHAIN}" \
---with-debug-level={JDK_DEBUG_LEVEL} 
---with-cups-include="{CUPS_DIR}" \
---with-extra-cflags="{CFLAGS}" 
---with-extra-cxxflags="{CFLAGS}" \
---with-extra-ldflags="{LDFLAGS}" 
---with-freetype-include="{FREETYPE_DIR}/include/freetype2" \
---with-freetype-lib="{FREETYPE_DIR}/lib" 
---x-libraries="{DEPS_LIB_DIR}" \
---with-toolchain-type=clang \
---x-includes="{DEPS_INCLUDE_DIR}/X11" 
-OBJDUMP="{OBJDUMP}" \
-STRIP="{STRIP}" 
-NM="{NM}" \
-AR="{AR}" 
-RANLIB="{RANLIB}" \
-BUILD_OBJDUMP="{OBJDUMP}" 
-BUILD_OBJCOPY="{OBJCOPY}" \
-BUILD_NM="{NM}" 
-BUILD_AR="{AR}" \
-BUILD_CC="{CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang" 
-BUILD_CXX="{CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++" \
-CXXFILT="llvm-cxxfilt" \
---disable-full-docs \
---enable-javac-server \
---with-memory-size=3072 \
---with-jobs=6 || \
-error_code=?
+--with-cups-include="{CUPS_DIR}" 
+--with-extra-cflags="{CFLAGS}" \
+--with-extra-cxxflags="{CFLAGS}" 
+--with-extra-ldflags="{LDFLAGS}" \
+--with-freetype-include="{FREETYPE_DIR}/include/freetype2" 
+--with-freetype-lib="{FREETYPE_DIR}/lib" \
+--x-libraries="{DEPS_LIB_DIR}" 
+--with-toolchain-type=clang 
+--x-includes="{DEPS_INCLUDE_DIR}/X11" \
+OBJDUMP="{OBJDUMP}" 
+STRIP="{STRIP}" \
+NM="{NM}" 
+AR="{AR}" \
+RANLIB="{RANLIB}" 
+BUILD_OBJDUMP="{OBJDUMP}" \
+BUILD_OBJCOPY="{OBJCOPY}" 
+BUILD_NM="{NM}" \
+BUILD_AR="{AR}" 
+BUILD_CC="{CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang" \
+BUILD_CXX="{CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++" 
+CXXFILT="llvm-cxxfilt" 
+--disable-full-docs 
+--enable-javac-server 
+--with-memory-size=3072 
+--with-jobs=6 || 
+error_code=$?
 ​if [[ "$error_code" -ne 0 ]]; then
-echo "\n\nCONFIGURE ERROR $error_code , config.log:"
+echo -e "\n\nCONFIGURE ERROR $error_code , config.log:"
 cat config.log
 exit $error_code
 fi
