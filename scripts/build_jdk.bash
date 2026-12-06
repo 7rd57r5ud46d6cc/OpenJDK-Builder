@@ -54,6 +54,7 @@ cd ${CURRENT_DIR}/openjdk || exit 1
 # ================= 4. 源码打补丁与修复 =================
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp 2>/dev/null || true
+git checkout -- src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
 
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/${TARGET_JAVA_VERSION}/android.diff"
@@ -66,8 +67,8 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# 精准抹除 noexcept
-find src/hotspot -name "forbiddenFunctions*.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g' {} +
+# 精准抹除所有可能引起冲突的 noexcept（包含 Gemini 找到的 cstdlib.hpp）
+find src/hotspot -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
 echo ""
 PrintConfigurationInfo
@@ -85,7 +86,6 @@ else
 fi
 
 # ================= 5. 显式注入所有工具链给 configure =================
-# 直接把所有的变量写在 configure 命令前面，绝对不让它去猜
 bash ./configure \
       CC="${CC}" \
       CXX="${CXX}" \
