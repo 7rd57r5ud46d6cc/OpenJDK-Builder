@@ -3,21 +3,30 @@ set +e
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 1. 强制优先使用稳定的 NDK r27，避免 utils.bash 自动抓取不兼容的 NDK 30
-if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
-    export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-    export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-    export NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-    export NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-    export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-fi
+# ================= 1. 强制抹杀系统默认的 NDK 30 变量 =================
+export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 
-# 防内鬼：替换 utils.bash 里硬编码的 NDK 30
+# 强制把 utils.bash 里面可能藏着的 30 替换掉
 sed -i 's/30.0.16248370/27.2.12479018/g' scripts/utils.bash || true
 source ./scripts/utils.bash
 
-# 再次强制覆盖 NDK_TOOLCHAIN 变量
+# ================= 2. 接管所有编译器环境变量 =================
+# 无论 utils.bash 算出了什么，我们在这里一锤定音
 export NDK_TOOLCHAIN="/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64"
+export SYSROOT="${NDK_TOOLCHAIN}/sysroot"
+export CC="${NDK_TOOLCHAIN}/bin/aarch64-linux-android26-clang"
+export CXX="${NDK_TOOLCHAIN}/bin/aarch64-linux-android26-clang++"
+export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
+export AR="${NDK_TOOLCHAIN}/bin/llvm-ar"
+export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
+export STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip"
+export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
+export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
+export NM="${NDK_TOOLCHAIN}/bin/llvm-nm"
 
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
@@ -28,24 +37,21 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 2. 暴力克隆，拒绝任何路径误会 =================
+# ================= 3. 暴力克隆与路径保护 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 
 echo "正在克隆 JDK 源码到 openjdk 目录..."
 git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 
-# 最终绝对路径确认
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
-    echo "❌ 错误：无论如何未找到 openjdk 目录！当前目录结构："
-    ls -la ${CURRENT_DIR}
+    echo "❌ 错误：无论如何未找到 openjdk 目录！"
     exit 1
 fi
 echo "✅ 成功进入 openjdk 源码目录"
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 3. 补丁与源码处理 =================
-# 恢复被外部脚本误改坏的原始文件（保命机制）
+# ================= 4. 源码打补丁与修复 =================
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp 2>/dev/null || true
 
@@ -60,7 +66,7 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# 极其精准的 noexcept 清空
+# 精准抹除 noexcept
 find src/hotspot -name "forbiddenFunctions*.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g' {} +
 
 echo ""
@@ -78,8 +84,11 @@ else
    DEBUG_SYMBOLS_LEVEL=""
 fi
 
-# 修复了所有断行与丢失的 $ 符号
+# ================= 5. 显式注入所有工具链路径给 configure =================
+# 直接把 CC、CXX 和 --with-devkit、--with-sysroot 绑定在一起传给 configure
 bash ./configure \
+      CC="${CC}" \
+      CXX="${CXX}" \
       --with-version-pre="${VERSION_PRE}" \
       --with-vendor-name="OpenJDK" \
       --with-version-opt="${GITHUB_ACTOR}-${GITHUB_SHA}" \
@@ -104,6 +113,7 @@ bash ./configure \
       ${DEBUG_SYMBOLS_LEVEL:+--with-native-debug-symbols-level=${DEBUG_SYMBOLS_LEVEL}} \
       --with-fontconfig-include="${DEPS_INCLUDE_DIR}" \
       --with-devkit="${NDK_TOOLCHAIN}" \
+      --with-sysroot="${SYSROOT}" \
       --with-cups-include="${CUPS_DIR}" \
       --with-extra-cflags="${CFLAGS}" \
       --with-extra-cxxflags="${CFLAGS}" \
@@ -113,18 +123,6 @@ bash ./configure \
       --x-libraries="${DEPS_LIB_DIR}" \
       --with-toolchain-type=clang \
       --x-includes="${DEPS_INCLUDE_DIR}/X11" \
-      OBJDUMP="${OBJDUMP}" \
-      STRIP="${STRIP}" \
-      NM="${NM}" \
-      AR="${AR}" \
-      RANLIB="${RANLIB}" \
-      BUILD_OBJDUMP="${OBJDUMP}" \
-      BUILD_OBJCOPY="${OBJCOPY}" \
-      BUILD_NM="${NM}" \
-      BUILD_AR="${AR}" \
-      BUILD_CC="${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang" \
-      BUILD_CXX="${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++" \
-      CXXFILT="llvm-cxxfilt" \
       --disable-full-docs \
       --enable-javac-server \
       --with-memory-size=3072 \
