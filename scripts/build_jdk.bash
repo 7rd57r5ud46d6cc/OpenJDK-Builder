@@ -1,32 +1,33 @@
 #!/bin/bash
 set +e
 
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-
-# ================= 1. 强制抹杀系统默认的 NDK 30 变量 =================
+# ================= 1. 强行锁定 NDK 27 的环境变量 =================
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 
-# 强制把 utils.bash 里面可能藏着的 30 替换掉
+# 把 NDK 27 的 bin 塞到 PATH 最前面，防止系统偷偷找到 NDK 30 的 clang
+export NDK27_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export PATH="${NDK27_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# 防内鬼：把 utils.bash 里的 30 全换掉
 sed -i 's/30.0.16248370/27.2.12479018/g' scripts/utils.bash || true
 source ./scripts/utils.bash
 
-# ================= 2. 接管所有编译器环境变量 =================
-# 无论 utils.bash 算出了什么，我们在这里一锤定音
-export NDK_TOOLCHAIN="/usr/local/lib/android/sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64"
+# ================= 2. 强制一锤定音所有工具链绝对路径 =================
+export NDK_TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64"
 export SYSROOT="${NDK_TOOLCHAIN}/sysroot"
+
 export CC="${NDK_TOOLCHAIN}/bin/aarch64-linux-android26-clang"
 export CXX="${NDK_TOOLCHAIN}/bin/aarch64-linux-android26-clang++"
 export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
 export AR="${NDK_TOOLCHAIN}/bin/llvm-ar"
-export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
+export NM="${NDK_TOOLCHAIN}/bin/llvm-nm"
 export STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip"
 export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
-export NM="${NDK_TOOLCHAIN}/bin/llvm-nm"
+export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
@@ -40,12 +41,11 @@ chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 # ================= 3. 暴力克隆与路径保护 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
-
 echo "正在克隆 JDK 源码到 openjdk 目录..."
 git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
-    echo "❌ 错误：无论如何未找到 openjdk 目录！"
+    echo "❌ 错误：未找到 openjdk 目录！"
     exit 1
 fi
 echo "✅ 成功进入 openjdk 源码目录"
@@ -84,11 +84,18 @@ else
    DEBUG_SYMBOLS_LEVEL=""
 fi
 
-# ================= 5. 显式注入所有工具链路径给 configure =================
-# 直接把 CC、CXX 和 --with-devkit、--with-sysroot 绑定在一起传给 configure
+# ================= 5. 显式注入所有工具链给 configure =================
+# 直接把所有的变量写在 configure 命令前面，绝对不让它去猜
 bash ./configure \
       CC="${CC}" \
       CXX="${CXX}" \
+      LD="${LD}" \
+      AR="${AR}" \
+      NM="${NM}" \
+      STRIP="${STRIP}" \
+      OBJCOPY="${OBJCOPY}" \
+      OBJDUMP="${OBJDUMP}" \
+      RANLIB="${RANLIB}" \
       --with-version-pre="${VERSION_PRE}" \
       --with-vendor-name="OpenJDK" \
       --with-version-opt="${GITHUB_ACTOR}-${GITHUB_SHA}" \
