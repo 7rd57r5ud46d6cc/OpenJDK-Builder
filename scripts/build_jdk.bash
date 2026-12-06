@@ -1,7 +1,6 @@
 #!/bin/bash
 set -e
-​PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-export PATH
+​export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 ​source ./scripts/utils.bash
 ​cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig {DEPS_INCLUDE_DIR} || true
