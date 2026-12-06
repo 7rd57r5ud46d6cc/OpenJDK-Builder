@@ -56,10 +56,10 @@ jobs:
       ANDROID_API: ${{ inputs.android_api || '26' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v4
 
       - name: Set up ccache
-        uses: hendrikmuhs/ccache-action@c9ef891da8b9d587d60f40d04c478a834b679468 # v1.2.14
+        uses: hendrikmuhs/ccache-action@v1.2.23
         with:
           max-size: "5G"
           key: "android-${{ env.TARGET_ARCH }}-api${{ env.ANDROID_API }}-jdk${{ env.TARGET_JAVA_VERSION }}"
@@ -69,10 +69,8 @@ jobs:
             android-
           create-symlink: true
 
-      # OpenJDK 要求 Boot JDK 为 N-1（或可接受的 N-2）。
-      # 构建 JDK 28 用 27，构建 JDK 26 用 25。
       - name: Set up Java
-        uses: actions/setup-java@3a4f6e1af504cf66318c4e8c9bba6fae8316e6d2 # v4.3.0
+        uses: actions/setup-java@v6
         with:
           distribution: 'zulu'
           java-version: ${{ env.TARGET_JAVA_VERSION == '28' && '27' || '25' }}
@@ -98,21 +96,21 @@ jobs:
           bash ./scripts/build_jdk.bash
 
       - name: Upload JRE build artifacts
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        uses: actions/upload-artifact@v4
         with:
           name: openjdk-jre${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
           path: openjdk/build/**/images/jre${{ env.TARGET_JAVA_VERSION }}*.tar.xz
           if-no-files-found: warn
 
       - name: Upload JDK build artifacts
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        uses: actions/upload-artifact@v4
         with:
           name: openjdk-jdk${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
           path: openjdk/build/**/images/jdk${{ env.TARGET_JAVA_VERSION }}*.tar.xz
           if-no-files-found: error
 
       - name: Upload debuginfo build artifacts
-        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        uses: actions/upload-artifact@v4
         with:
           name: openjdk-symbols${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
           path: openjdk/build/**/images/symbols${{ env.TARGET_JAVA_VERSION }}*.tar.xz
