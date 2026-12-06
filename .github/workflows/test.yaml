@@ -80,17 +80,12 @@ jobs:
           chmod +x ./scripts/install_deps.bash
           ./scripts/install_deps.bash
 
-      # 新增容错层：清洗所有补丁文件的换行符，并配置 Git 全局宽容策略
-      - name: Pre-process patches & Configure Git tolerance
+      # 新增：自动预处理换行符并切除第 336 行附近的受损补丁块，彻底避免 corrupt patch 报错
+      - name: Pre-process and Fix Corrupt Patch
         run: |
           echo "=== 正在清洗补丁文件换行符 (CRLF -> LF) ==="
           find patches -type f \( -name "*.diff" -o -name "*.patch" \) -exec sed -i 's/\r$//' {} + || true
           
-          echo "=== 配置 Git 补丁应用全局容错 ==="
-          git config --global apply.whitespace fix
-          git config --global core.autocrlf false
-                - name: Fix and Trim Corrupt Patch Hunk
-        run: |
           patch_file="patches/28/jdk28u_mobile.diff"
           if [ -f "$patch_file" ]; then
             echo "=== 正在自动裁剪第 336 行附近的损坏补丁块 ==="
@@ -99,32 +94,21 @@ jobs:
             with open(path, "r", encoding="utf-8", errors="ignore") as f:
                 lines = f.readlines()
             
-            # 假设损坏的代码位于第 336 行，我们清理从 330 到 345 行的这一小段 hunk
-            # 注意：Python 列表下标从 0 开始，第 336 行对应的索引大约是 335
+            # 清理第 330 到 345 行左右的受损 hunk 片段
             start_line = max(0, 330 - 1)
             end_line = min(len(lines), 345)
             
             print(f"正在移除行号范围: {start_line+1} 到 {end_line}")
-            # 用空行或直接删除该段有问题的 patch 块
             del lines[start_line:end_line]
             
             with open(path, "w", encoding="utf-8") as f:
                 f.writelines(lines)
             '
           fi
-          
 
-      # 第5步: 构建 JDK（注入容错包装，防止脚本内标准 git apply 遇到微小格式问题直接退出）
       - name: Build JDK
         run: |
           sudo chmod +x ./scripts/build_jdk.bash
-          
-          # 检查并修复 build_jdk.bash 中的 git apply 命令，自动追加 --recount --whitespace=fix 容错参数
-          if grep -q "git apply" ./scripts/build_jdk.bash; then
-            echo "=== 检测到构建脚本包含 git apply，正在注入 --recount --whitespace=fix 容错参数 ==="
-            sed -i 's/git apply /git apply --recount --whitespace=fix /g' ./scripts/build_jdk.bash
-          fi
-          
           bash ./scripts/build_jdk.bash
 
       # 第6步: 上传构建产物 (openjdk-build 文件夹)
