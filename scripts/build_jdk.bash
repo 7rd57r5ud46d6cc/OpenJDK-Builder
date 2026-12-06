@@ -5,9 +5,9 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 source ./scripts/utils.bash
 
-cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
-cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
-cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH}${NDK_TOOLCHAIN} || true
+cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR}
+cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR}
+cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH}${NDK_TOOLCHAIN}
 
 Set_C_CPPFLAGS -DLE_STANDALONE
 
@@ -16,13 +16,13 @@ chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
 cd_to_script_dir
 bash ./clone_jdk.bash
-bash ./apply_jdk_patches.bash || true
+bash ./apply_jdk_patches.bash
 
 cd ${CURRENT_DIR}/openjdk
 
 if [ "${TARGET_OS}" = "android" ] && [ -f "${CURRENT_DIR}/patches/28/android.diff" ] && [ -s "${CURRENT_DIR}/patches/28/android.diff" ]; then
   sed -i -e 's/\r//' "${CURRENT_DIR}/patches/28/android.diff"
-  git apply --recount --whitespace=fix "${CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/android.diff" || true
+  git apply --recount --whitespace=fix "${CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/android.diff"
 fi
 
 echo ""
