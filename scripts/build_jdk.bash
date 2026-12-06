@@ -1,33 +1,32 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 强制锁定 NDK 27 环境 =================
-export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+# ================= 1. 强制统一使用系统自带且完整的 NDK 30 =================
+export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/30.0.16248370"
+export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/30.0.16248370"
+export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/30.0.16248370"
+export NDK_PATH="/usr/local/lib/android/sdk/ndk/30.0.16248370"
+export NDK_HOME="/usr/local/lib/android/sdk/ndk/30.0.16248370"
 
-export NDK27_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
-export PATH="${NDK27_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+# 把 NDK 30 的 bin 目录塞到 PATH 最前面
+export NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+export PATH="${NDK_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-sed -i 's/30.0.16248370/27.2.12479018/g' scripts/utils.bash || true
 source ./scripts/utils.bash
 
-# ================= 2. 绝对路径一锤定音 =================
+# ================= 2. 强制一锤定音所有工具链绝对路径 (NDK 30) =================
 export NDK_TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64"
 export SYSROOT="${NDK_TOOLCHAIN}/sysroot"
 
-export CC="${NDK27_BIN}/aarch64-linux-android26-clang"
-export CXX="${NDK27_BIN}/aarch64-linux-android26-clang++"
-export LD="${NDK27_BIN}/ld.lld"
-export AR="${NDK27_BIN}/llvm-ar"
-export NM="${NDK27_BIN}/llvm-nm"
-export STRIP="${NDK27_BIN}/llvm-strip"
-export OBJCOPY="${NDK27_BIN}/llvm-objcopy"
-export OBJDUMP="${NDK27_BIN}/llvm-objdump"
-export RANLIB="${NDK27_BIN}/llvm-ranlib"
+export CC="${NDK_BIN}/aarch64-linux-android26-clang"
+export CXX="${NDK_BIN}/aarch64-linux-android26-clang++"
+export LD="${NDK_BIN}/ld.lld"
+export AR="${NDK_BIN}/llvm-ar"
+export NM="${NDK_BIN}/llvm-nm"
+export STRIP="${NDK_BIN}/llvm-strip"
+export OBJCOPY="${NDK_BIN}/llvm-objcopy"
+export OBJDUMP="${NDK_BIN}/llvm-objdump"
+export RANLIB="${NDK_BIN}/llvm-ranlib"
 
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
@@ -84,8 +83,7 @@ else
    DEBUG_SYMBOLS_LEVEL=""
 fi
 
-# ================= 5. 干掉宿主 GCC 的 -mllvm 报错，并传入所有显式路径 =================
-# 通过过滤 CFLAGS 里的 -mllvm 等 clang 专属参数，防止 buildjdk 编译宿主工具时 GCC 崩掉
+# ================= 5. 移除 host GCC 的 -mllvm 并在 configure 中一锤定音 =================
 SAFE_CFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g')
 SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g')
 
