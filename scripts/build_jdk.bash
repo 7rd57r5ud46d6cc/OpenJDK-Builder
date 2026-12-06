@@ -1,4 +1,7 @@
 #!/bin/bash
+export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 # 彻底关闭出错退出机制
 set +e
 
