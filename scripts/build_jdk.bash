@@ -1,43 +1,47 @@
 #!/bin/bash
 set -e
 
-echo "=== 检查当前目录与源码位置 ==="
+echo "=== 检查当前工作目录与结构 ==="
 pwd
+ls -la
 
-# 严格寻找包含 OpenJDK 特征文件（make/autoconf）的目录，彻底避开 freetype
+# 1. 多策略寻找 OpenJDK 源码目录，绝不允许出现 null 或空目录
 SRC_DIR=""
-for dir in . openjdk jdk jdk28u openjdk-28; do
-    if [ -d "$dir/make/autoconf" ] || [ -f "$dir/make/autoconf/configure.ac" ]; then
+
+# 策略 A：检查常见子目录
+for dir in openjdk jdk jdk28u openjdk-28 source src; do
+    if [ -d "$dir" ] && [ -f "$dir/configure" ]; then
         SRC_DIR="$dir"
         break
     fi
 done
 
+# 策略 B：如果子目录没找到，检查当前根目录本身是否包含 configure
+if [ -z "$SRC_DIR" ] && [ -f "./configure" ]; then
+    SRC_DIR="."
+fi
+
+# 策略 C：全局查找 configure 文件所在的目录（排除 freetype 等干扰项）
 if [ -z "$SRC_DIR" ]; then
-    # 通过查找 make/autoconf 目录来精准定位 OpenJDK 根目录
-    SRC_DIR=$(find . -maxdepth 2 -name "autoconf" -type d -path "*/make/autoconf" | sed 's|/make/autoconf||' | head -n 1)
+    SRC_DIR=$(find . -maxdepth 3 -name "configure" -type f ! -path "*/freetype/*" -exec dirname {} \; | head -n 1)
 fi
 
-# 如果找不到或者误判成了 freetype，则回退检查根目录
-if [ -z "$SRC_DIR" ] || [[ "$SRC_DIR" == *freetype* ]]; then
-    if [ -f "./configure" ] && [ -d "./make/autoconf" ]; then
-        SRC_DIR="."
-    else
-        echo "错误：未能正确找到 OpenJDK 源码目录！"
-        exit 1
-    fi
+# 最终兜底：如果依然为空，则强制设为当前目录 "." 决不允许出现 null
+if [ -z "$SRC_DIR" ] || [ "$SRC_DIR" = "null" ]; then
+    echo "警告：未自动检测到明确的子目录，强制回退至当前根目录执行。"
+    SRC_DIR="."
 fi
 
-echo "成功定位真正的 OpenJDK 源码目录: $SRC_DIR"
+echo "成功锁定 OpenJDK 源码目录: $SRC_DIR"
 cd "$SRC_DIR"
 
-# 自动适配补丁文件的相对路径
-if [ -f "../patches/28/android.diff" ]; then
+# 2. 自动适配补丁文件的相对路径
+if [ -f "patches/28/android.diff" ]; then
+    PATCH_PATH="patches/28/android.diff"
+elif [ -f "../patches/28/android.diff" ]; then
     PATCH_PATH="../patches/28/android.diff"
 elif [ -f "../../patches/28/android.diff" ]; then
     PATCH_PATH="../../patches/28/android.diff"
-elif [ -f "patches/28/android.diff" ]; then
-    PATCH_PATH="patches/28/android.diff"
 else
     PATCH_PATH=""
 fi
@@ -51,6 +55,7 @@ else
     echo "提示：未找到有效的 android.diff 文件，跳过补丁应用。"
 fi
 
+# 3. 执行配置与编译
 echo "=== 开始配置构建参数 (Configure) ==="
 bash configure \
     --with-boot-jdk="${JAVA_HOME}" \
