@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
-source ./scripts/utils.bash
+​SYS_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH}"
+​source ./scripts/utils.bash
+​export PATH="{PATH}:{SYS_PATH}"
 ​cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR}
 cp -R /usr/include/fontconfig {DEPS_INCLUDE_DIR}
 cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH}{NDK_TOOLCHAIN}
@@ -11,13 +13,10 @@ chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 bash ./clone_jdk.bash
 bash ./apply_jdk_patches.bash || true
 cd ${CURRENT_DIR}/openjdk
-​额外确保应用我们拆分出来的 android.diff / ios.diff 独立补丁
 ​if [ "{TARGET_OS}" = "android" ] && [ -f "{CURRENT_DIR}/patches/28/android.diff" ] && [ -s "{CURRENT_DIR}/patches/28/android.diff" ]; then
-echo "正在应用独立 Android 补丁..."
 sed -i -e 's/\r//' "{CURRENT_DIR}/patches/28/android.diff"
 git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/android.diff" || git apply --reject --whitespace=nowarn "{CURRENT_DIR}/patches/28/android.diff" || true
 elif [ "{TARGET_OS}" = "ios" ] && [ -f "{CURRENT_DIR}/patches/28/ios.diff" ] && [ -s "{CURRENT_DIR}/patches/28/ios.diff" ]; then
-echo "正在应用独立 iOS 补丁..."
 sed -i -e 's/\r$//' "{CURRENT_DIR}/patches/28/ios.diff"
 git apply --recount --whitespace=fix "{CURRENT_DIR}/patches/28/ios.diff" || git apply --reject --whitespace=nowarn "${CURRENT_DIR}/patches/28/ios.diff" || true
 fi
