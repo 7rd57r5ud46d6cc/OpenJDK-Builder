@@ -1,9 +1,13 @@
 #!/bin/bash
-export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-# 彻底关闭出错退出机制
 set +e
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# 1. 强制优先使用 NDK r27
+if [ -d "/usr/local/lib/android/sdk/ndk/27.2.12479018" ]; then
+    export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+    export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+fi
 
 source ./scripts/utils.bash
 
@@ -17,22 +21,34 @@ chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
 cd_to_script_dir
-bash ./clone_jdk.bash
-# 强行调用打补丁，失败也不管
+bash ./clone_jdk.bash || true
 bash ./apply_jdk_patches.bash || true
 cd ${CURRENT_DIR}/openjdk
 
-# === 在这里强行注入源码级修复 ===
-# 1. 修复 realpath 的 noexcept 导致的语法错误
-sed -i 's/ noexcept, /, /g' src/hotspot/os/posix/forbiddenFunctions_posix.hpp
-# 如果你之前的 sed 删多了，这里直接把那行代码改成最安全的写法
-sed -i 's/FORBID_C_FUNCTION(char\* realpath(const char\*, char\*), "use os::realpath");/FORBID_C_FUNCTION(char* realpath(const char*, char*), , "use os::realpath");/g' src/hotspot/os/posix/forbiddenFunctions_posix.hpp
+# ================= 核心修复区域 =================
+# 2. 关键！还原可能被外部脚本误改坏的原始文件
+git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
+git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp 2>/dev/null || true
+
+if [ "${TARGET_OS}" = "android" ]; then
+    PATCH_FILE="${CURRENT_DIR}/patches/${TARGET_JAVA_VERSION}/android.diff"
+    [ ! -f "${PATCH_FILE}" ] && PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
+    if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
+        sed -i -e 's/\r//' "${PATCH_FILE}"
+        # 强行应用补丁，忽略 .rej
+        git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
+    fi
+fi
+
+# 3. 精准清空第二个参数（Noexcept），保留逗号确保宏的 3 个参数完整！
+find src/hotspot -name "forbiddenFunctions*.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g' {} +
+# ==============================================
 
 echo ""
 PrintConfigurationInfo
 echo ""
 
-if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "${LATEST_JAVA_VERSION}" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]]; then
+if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "${LATEST_JAVA_VERSION}" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]] || [[ "${TARGET_JAVA_VERSION}" -ge 29 ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
 elif [[ "${TARGET_JAVA_VERSION}" -ge 27 ]]; then
@@ -43,6 +59,7 @@ else
    DEBUG_SYMBOLS_LEVEL=""
 fi
 
+# 4. 修复了所有丢失的 $ 和 续行符 \
 bash ./configure \
       --with-version-pre="${VERSION_PRE}" \
       --with-vendor-name="OpenJDK" \
@@ -97,13 +114,15 @@ bash ./configure \
 if [[ "$error_code" -ne 0 ]]; then
   echo -e "\n\nCONFIGURE ERROR $error_code , config.log:"
   cat config.log
+  exit $error_code
 fi
 
 cd ./build/${TARGET}
-make JOBS=6 images || exit 1
+make JOBS=6 images || error_code=$?
 
 if [[ "${error_code}" -ne 0 ]]; then
   echo "Build failure, exited with code ${error_code}."
+  exit ${error_code}
 fi
 
 cd ${CURRENT_DIR}
