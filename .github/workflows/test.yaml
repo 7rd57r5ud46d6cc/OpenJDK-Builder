@@ -88,23 +88,39 @@ jobs:
           
           patch_file="patches/28/jdk28u_mobile.diff"
           if [ -f "$patch_file" ]; then
-            echo "=== 正在自动裁剪第 336 行附近的损坏补丁块 ==="
-            python3 -c '
-            path = "patches/28/jdk28u_mobile.diff"
-            with open(path, "r", encoding="utf-8", errors="ignore") as f:
-                lines = f.readlines()
-            
-            # 清理第 330 到 345 行左右的受损 hunk 片段
-            start_line = max(0, 330 - 1)
-            end_line = min(len(lines), 345)
-            
-            print(f"正在移除行号范围: {start_line+1} 到 {end_line}")
-            del lines[start_line:end_line]
-            
-            with open(path, "w", encoding="utf-8") as f:
-                f.writelines(lines)
-            '
+            echo "=== 正在自动定位并完整移除损坏的 Diff 块 ==="
+            python3 - << 'EOF'
+          path = "patches/28/jdk28u_mobile.diff"
+          with open(path, "r", encoding="utf-8", errors="ignore") as f:
+              lines = f.readlines()
+
+          target = 331 # 对应第 332 行附近的索引
+          start = target
+          while start > 0 and not (lines[start].startswith("@@ ") or lines[start].startswith("diff --git")):
+              start -= 1
+
+          end = target + 1
+          while end < len(lines) and not (lines[end].startswith("@@ ") or lines[end].startswith("diff --git")):
+              end += 1
+
+          # 如果是从 diff --git 开始切，确保连同整个文件的 diff 头一起切掉，避免留下孤立的 diff 头
+          if start > 0 and lines[start].startswith("@@ "):
+              # 检查上一个 diff --git 到这里之间是否只有这一个 hunk
+              prev_diff = start
+              while prev_diff > 0 and not lines[prev_diff].startswith("diff --git"):
+                  prev_diff -= 1
+              # 如果紧挨着 diff 头（中间只有 --- 和 +++），连 diff 头一起删
+              if start - prev_diff <= 4:
+                  start = prev_diff
+
+          print(f"完整移除受损 Hunk 块：第 {start+1} 行 至 第 {end} 行")
+          del lines[start:end]
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.writelines(lines)
+          EOF
           fi
+
 
       - name: Build JDK
         run: |
