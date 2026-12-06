@@ -1,33 +1,33 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 强行锁定 NDK 27 的环境变量 =================
+# ================= 1. 强制锁定 NDK 27 环境 =================
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 
-# 把 NDK 27 的 bin 塞到 PATH 最前面，防止系统偷偷找到 NDK 30 的 clang
 export NDK27_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="${NDK27_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 防内鬼：把 utils.bash 里的 30 全换掉
 sed -i 's/30.0.16248370/27.2.12479018/g' scripts/utils.bash || true
 source ./scripts/utils.bash
 
-# ================= 2. 强制一锤定音所有工具链绝对路径 =================
+# ================= 2. 绝对路径一锤定音 =================
 export NDK_TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64"
 export SYSROOT="${NDK_TOOLCHAIN}/sysroot"
 
-export CC="${NDK_TOOLCHAIN}/bin/aarch64-linux-android26-clang"
-export CXX="${NDK_TOOLCHAIN}/bin/aarch64-linux-android26-clang++"
-export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
-export AR="${NDK_TOOLCHAIN}/bin/llvm-ar"
-export NM="${NDK_TOOLCHAIN}/bin/llvm-nm"
-export STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip"
-export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
-export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
-export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
+export CC="${NDK27_BIN}/aarch64-linux-android26-clang"
+export CXX="${NDK27_BIN}/aarch64-linux-android26-clang++"
+export LD="${NDK27_BIN}/ld.lld"
+export AR="${NDK27_BIN}/llvm-ar"
+export NM="${NDK27_BIN}/llvm-nm"
+export STRIP="${NDK27_BIN}/llvm-strip"
+export OBJCOPY="${NDK27_BIN}/llvm-objcopy"
+export OBJDUMP="${NDK27_BIN}/llvm-objdump"
+export RANLIB="${NDK27_BIN}/llvm-ranlib"
 
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
@@ -38,7 +38,7 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 3. 暴力克隆与路径保护 =================
+# ================= 3. 暴力克隆，杜绝路径问题 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "正在克隆 JDK 源码到 openjdk 目录..."
@@ -51,10 +51,9 @@ fi
 echo "✅ 成功进入 openjdk 源码目录"
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 4. 源码打补丁与修复 =================
+# ================= 4. 源码打补丁与终极清理 =================
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
-git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp 2>/dev/null || true
-git checkout -- src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
+git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
 
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/${TARGET_JAVA_VERSION}/android.diff"
@@ -67,8 +66,8 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# 精准抹除所有可能引起冲突的 noexcept（包含 Gemini 找到的 cstdlib.hpp）
-find src/hotspot -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
+# 终极清理：把 forbiddenFunctions*.hpp 和 cstdlib.hpp 里的 noexcept 全部抹除
+find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
 echo ""
 PrintConfigurationInfo
@@ -85,7 +84,11 @@ else
    DEBUG_SYMBOLS_LEVEL=""
 fi
 
-# ================= 5. 显式注入所有工具链给 configure =================
+# ================= 5. 干掉宿主 GCC 的 -mllvm 报错，并传入所有显式路径 =================
+# 通过过滤 CFLAGS 里的 -mllvm 等 clang 专属参数，防止 buildjdk 编译宿主工具时 GCC 崩掉
+SAFE_CFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g')
+SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g')
+
 bash ./configure \
       CC="${CC}" \
       CXX="${CXX}" \
@@ -122,8 +125,8 @@ bash ./configure \
       --with-devkit="${NDK_TOOLCHAIN}" \
       --with-sysroot="${SYSROOT}" \
       --with-cups-include="${CUPS_DIR}" \
-      --with-extra-cflags="${CFLAGS}" \
-      --with-extra-cxxflags="${CFLAGS}" \
+      --with-extra-cflags="${SAFE_CFLAGS}" \
+      --with-extra-cxxflags="${SAFE_CXXFLAGS}" \
       --with-extra-ldflags="${LDFLAGS}" \
       --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
       --with-freetype-lib="${FREETYPE_DIR}/lib" \
