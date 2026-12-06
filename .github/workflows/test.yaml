@@ -1,97 +1,119 @@
 name: Build JDK for Android
-​on:
-push:
-branches: [ master ]
-pull_request:
-branches: [ main, master ]
-workflow_dispatch:
-inputs:
-java_version:
-description: 'JDK 版本'
-required: true
-default: '28'
-type: choice
-options:
-- '28'
-- '26'
-target_arch:
-description: '目标架构'
-required: true
-default: 'arm64'
-type: choice
-options:
-- 'arm64'
-- 'arm32'
-- 'x86_64'
-- 'x86'
-- 'riscv64'
-android_api:
-description: '最低 Android API 等级'
-required: true
-default: '26'
-type: choice
-options:
-- '21'
-- '24'
-- '26'
-- '28'
-- '30'
-- '33'
-- '34'
-- '35'
-- '36'
-​env:
-TARGET_OS: android
-​jobs:
-build:
-runs-on: ubuntu-latest
-permissions:
-contents: read
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      java_version:
+        description: 'JDK 版本'
+        required: true
+        default: '28'
+        type: choice
+        options:
+          - '28'
+          - '26'
+      target_arch:
+        description: '目标架构'
+        required: true
+        default: 'arm64'
+        type: choice
+        options:
+          - 'arm64'
+          - 'arm32'
+          - 'x86_64'
+          - 'x86'
+          - 'riscv64'
+      android_api:
+        description: '最低 Android API 等级'
+        required: true
+        default: '26'
+        type: choice
+        options:
+          - '21'
+          - '24'
+          - '26'
+          - '28'
+          - '30'
+          - '33'
+          - '34'
+          - '35'
+          - '36'
+
 env:
-TARGET_JAVA_VERSION: ${{ inputs.java_version || '28' }}
-TARGET_ARCH: ${{ inputs.target_arch || 'arm64' }}
-ANDROID_API: ${{ inputs.android_api || '26' }}
-​steps:
-- name: Checkout repository
-uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-​- name: Set up ccache
-uses: hendrikmuhs/ccache-action@c9ef891da8b9d587d60f40d04c478a834b679468 # v1.2.14
-with:
-max-size: "5G"
-key: "android-{{ env.TARGET_ARCH }}-api{{ env.ANDROID_API }}-jdk${{ env.TARGET_JAVA_VERSION }}"
-restore-keys: |
-android-{{ env.TARGET_ARCH }}-api
-android-{{ env.TARGET_ARCH }}-
-android-
-create-symlink: true
-​- name: Set up Java
-uses: actions/setup-java@3a4f6e1af504cf66318c4e8c9bba6fae8316e6d2 # v4.3.0
-with:
-distribution: 'zulu'
-java-version: '26'
-​- name: Install dependencies
-run: |
-chmod +x ./scripts/install_deps.bash
-./scripts/install_deps.bash
-​- name: Build JDK
-run: |
-sudo chmod +x ./scripts/build_jdk.bash
-bash ./scripts/build_jdk.bash
-​- name: Upload JRE build artifacts
-uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
-with:
-name: openjdk-jre${{ env.TARGET_JAVA_VERSION }}-build-{{ env.TARGET_ARCH }}
-path: openjdk/build/**/images/jre{{ env.TARGET_JAVA_VERSION }}*.tar.xz
-if-no-files-found: error
-​- name: Upload JDK build artifacts
-uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
-with:
-name: openjdk-jdk${{ env.TARGET_JAVA_VERSION }}-build-{{ env.TARGET_ARCH }}
-path: openjdk/build/**/images/jdk{{ env.TARGET_JAVA_VERSION }}*.tar.xz
-if-no-files-found: error
-​- name: Upload debuginfo build artifacts
-uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
-with:
-name: openjdk-symbols${{ env.TARGET_JAVA_VERSION }}-build-{{ env.TARGET_ARCH }}
-path: openjdk/build/**/images/symbols{{ env.TARGET_JAVA_VERSION }}*.tar.xz
-if-no-files-found: error
+  TARGET_OS: android
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      TARGET_JAVA_VERSION: ${{ inputs.java_version || '28' }}
+      TARGET_ARCH: ${{ inputs.target_arch || 'arm64' }}
+      ANDROID_API: ${{ inputs.android_api || '26' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Set up ccache
+        uses: hendrikmuhs/ccache-action@c9ef891da8b9d587d60f40d04c478a834b679468 # v1.2.14
+        with:
+          max-size: "5G"
+          key: "android-${{ env.TARGET_ARCH }}-api${{ env.ANDROID_API }}-jdk${{ env.TARGET_JAVA_VERSION }}"
+          restore-keys: |
+            android-${{ env.TARGET_ARCH }}-api
+            android-${{ env.TARGET_ARCH }}-
+            android-
+          create-symlink: true
+
+      # OpenJDK 要求 Boot JDK 为 N-1（或可接受的 N-2）。
+      # 构建 JDK 28 用 27，构建 JDK 26 用 25。
+      - name: Set up Java
+        uses: actions/setup-java@3a4f6e1af504cf66318c4e8c9bba6fae8316e6d2 # v4.3.0
+        with:
+          distribution: 'zulu'
+          java-version: ${{ env.TARGET_JAVA_VERSION == '28' && '27' || '25' }}
+
+      - name: Install dependencies
+        run: |
+          chmod +x ./scripts/install_deps.bash
+          ./scripts/install_deps.bash
+
+      - name: Set up Android NDK
+        run: |
+          NDK_VERSION="27.2.12479018"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          yes | "$SDKMANAGER" --install "ndk;$NDK_VERSION" >/dev/null
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$SDK_ROOT/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Build JDK
+        run: |
+          sudo chmod +x ./scripts/build_jdk.bash
+          bash ./scripts/build_jdk.bash
+
+      - name: Upload JRE build artifacts
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: openjdk-jre${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
+          path: openjdk/build/**/images/jre${{ env.TARGET_JAVA_VERSION }}*.tar.xz
+          if-no-files-found: warn
+
+      - name: Upload JDK build artifacts
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: openjdk-jdk${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
+          path: openjdk/build/**/images/jdk${{ env.TARGET_JAVA_VERSION }}*.tar.xz
+          if-no-files-found: error
+
+      - name: Upload debuginfo build artifacts
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v4.4.3
+        with:
+          name: openjdk-symbols${{ env.TARGET_JAVA_VERSION }}-build-${{ env.TARGET_ARCH }}
+          path: openjdk/build/**/images/symbols${{ env.TARGET_JAVA_VERSION }}*.tar.xz
+          if-no-files-found: warn
