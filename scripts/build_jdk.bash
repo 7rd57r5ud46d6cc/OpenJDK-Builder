@@ -5,7 +5,7 @@ echo "=== 开始配置构建环境 ==="
 echo "TARGET_OS: ${TARGET_OS}"
 echo "TARGET_ARCH: ${TARGET_ARCH}"
 
-# 1. 检查并转换补丁文件的换行符（防止 Windows 换行符导致 git apply 失败）
+# 1. 检查并转换补丁文件的换行符
 echo "正在检查并转换补丁文件的换行符..."
 if [ -f "patches/28/android.diff" ]; then
     sed -i -e 's/\r$//' patches/28/android.diff
@@ -35,3 +35,16 @@ else
 fi
 
 echo "=== 补丁应用流程执行完毕 ==="
+
+# 3. 执行 OpenJDK 的配置检查与编译
+echo "=== 开始配置构建参数 (Configure) ==="
+bash configure \
+    --with-boot-jdk="${JAVA_HOME}" \
+    --openjdk-target-arch="${TARGET_ARCH}" \
+    --with-toolchain-type=clang \
+    --disable-warnings-as-errors
+
+echo "=== 开始执行编译与打包 (Make Images) ==="
+make images
+
+echo "=== 编译流程全部完成 ==="
