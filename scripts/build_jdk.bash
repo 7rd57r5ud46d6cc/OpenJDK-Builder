@@ -1,105 +1,95 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 强制统一使用系统自带且完整的 NDK 30 =================
-export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/30.0.16248370"
-export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/30.0.16248370"
-export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/30.0.16248370"
-export NDK_PATH="/usr/local/lib/android/sdk/ndk/30.0.16248370"
-export NDK_HOME="/usr/local/lib/android/sdk/ndk/30.0.16248370"
+# ================= 1. 锁定 NDK 27 和干净的环境变量 =================
+export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 
-# 把 NDK 30 的 bin 目录塞到 PATH 最前面
 export NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="${NDK_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
+unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 source ./scripts/utils.bash
 
-# ================= 2. 强制一锤定音所有工具链绝对路径 (NDK 30) =================
 export NDK_TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64"
 export SYSROOT="${NDK_TOOLCHAIN}/sysroot"
-
 export CC="${NDK_BIN}/aarch64-linux-android26-clang"
 export CXX="${NDK_BIN}/aarch64-linux-android26-clang++"
-export LD="${NDK_BIN}/ld.lld"
-export AR="${NDK_BIN}/llvm-ar"
-export NM="${NDK_BIN}/llvm-nm"
-export STRIP="${NDK_BIN}/llvm-strip"
-export OBJCOPY="${NDK_BIN}/llvm-objcopy"
-export OBJDUMP="${NDK_BIN}/llvm-objdump"
-export RANLIB="${NDK_BIN}/llvm-ranlib"
 
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
 cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH} ${NDK_TOOLCHAIN}/devkit.info || true
-
 Set_C_CPPFLAGS -DLE_STANDALONE
-
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 3. 暴力克隆，杜绝路径问题 =================
+# ================= 2. 拉取 JDK 29 源码 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
-echo "正在克隆 JDK 源码到 openjdk 目录..."
+echo "🔥 正在克隆 JDK 29 源码..."
 git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
     echo "❌ 错误：未找到 openjdk 目录！"
     exit 1
 fi
-echo "✅ 成功进入 openjdk 源码目录"
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 4. 源码打补丁与终极清理 =================
+# ================= 3. 打补丁与“外科手术”级注入 =================
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
 
 if [ "${TARGET_OS}" = "android" ]; then
-    PATCH_FILE="${CURRENT_DIR}/patches/${TARGET_JAVA_VERSION}/android.diff"
-    if [ ! -f "${PATCH_FILE}" ]; then
-        PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
-    fi
+    PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
         sed -i -e 's/\r//' "${PATCH_FILE}"
+        # 强行打补丁，失败的会变成 .rej
         git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
     fi
 fi
 
-# 终极清理：把 forbiddenFunctions*.hpp 和 cstdlib.hpp 里的 noexcept 全部抹除
+# 清理 noexcept
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
+# ================= 4. 强行注入丢失的 Android C 语言代码块 =================
+# 4.1 注入 ProcessImpl_md.c 的 posix_spawn 兼容代码
+if [ -f "src/java.base/unix/native/libjava/ProcessImpl_md.c.rej" ]; then
+    echo "🔧 自动修复 ProcessImpl_md.c 中的 Android 兼容代码..."
+    sed -i 's/#include <sys\/wait.h>/#include <sys\/wait.h>\n#include <android\/api-level.h>\n#include <simple_posix_spawn.h>/' src/java.base/unix/native/libjava/ProcessImpl_md.c
+fi
+
+# 4.2 注入 UnixNativeDispatcher.c 的用户组兼容代码
+if [ -f "src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c.rej" ]; then
+    echo "🔧 自动修复 UnixNativeDispatcher.c 中的 Bionic 兼容代码..."
+    sed -i 's/#include <sys\/stat.h>/#include <sys\/stat.h>\n#ifdef __ANDROID__\n#include <android\/api-level.h>\n#include <pwd_grp_compat.h>\n#endif/' src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
+fi
+
+# 4.3 注入 os_linux.cpp 绕过 glibc 版本检查
+sed -i 's/#error "glibc too old (< 2.3.2)"/\/\/ bypass glibc check for Android Bionic/' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/_CS_GNU_LIBC_VERSION/0 \/\/ _CS_GNU_LIBC_VERSION/' src/hotspot/os/linux/os_linux.cpp
+
+echo "✅ 源码注入完毕！"
 echo ""
 PrintConfigurationInfo
 echo ""
 
-if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "${LATEST_JAVA_VERSION}" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]] || [[ "${TARGET_JAVA_VERSION}" -ge 29 ]]; then
+# ================= 5. 配置与编译 =================
+if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
-elif [[ "${TARGET_JAVA_VERSION}" -ge 27 ]]; then
+else
    export VERSION_PRE="beta"
    DEBUG_SYMBOLS_LEVEL="1"
-else
-   export VERSION_PRE="Android"
-   DEBUG_SYMBOLS_LEVEL=""
 fi
 
-# ================= 5. 移除 host GCC 的 -mllvm 并在 configure 中一锤定音 =================
-SAFE_CFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g')
-SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g')
+SAFE_CFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g; s/-fuse-ld=lld//g' 2>/dev/null)
+SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g; s/-fuse-ld=lld//g' 2>/dev/null)
 
 bash ./configure \
-      CC="${CC}" \
-      CXX="${CXX}" \
-      LD="${LD}" \
-      AR="${AR}" \
-      NM="${NM}" \
-      STRIP="${STRIP}" \
-      OBJCOPY="${OBJCOPY}" \
-      OBJDUMP="${OBJDUMP}" \
-      RANLIB="${RANLIB}" \
       --with-version-pre="${VERSION_PRE}" \
       --with-vendor-name="OpenJDK" \
-      --with-version-opt="${GITHUB_ACTOR}-${GITHUB_SHA}" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
       --with-vendor-vm-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
       --with-vendor-version-string="OpenJDK-built-with-aaaapai-OpenJDK-Builder" \
@@ -125,7 +115,6 @@ bash ./configure \
       --with-cups-include="${CUPS_DIR}" \
       --with-extra-cflags="${SAFE_CFLAGS}" \
       --with-extra-cxxflags="${SAFE_CXXFLAGS}" \
-      --with-extra-ldflags="${LDFLAGS}" \
       --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
       --with-freetype-lib="${FREETYPE_DIR}/lib" \
       --x-libraries="${DEPS_LIB_DIR}" \
