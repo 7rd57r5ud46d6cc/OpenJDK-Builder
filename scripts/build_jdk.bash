@@ -1,14 +1,14 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 初始化环境与缓存 =================
-export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-export USE_CCACHE=1
-export CCACHE_DIR="${PWD}/.ccache"
-
+# ================= 1. 核心环境变量 =================
 unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
+export CFLAGS=""
+export CXXFLAGS=""
+export LDFLAGS=""
+export CPPFLAGS=""
 
-# 锁定 NDK 27
+# 强行把所有版本的 NDK 环境变量全部指向 27
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -17,47 +17,48 @@ export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="${NDK_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
+# 🚨 抓内鬼：把 utils.bash 里的 NDK 30 全部干掉，替换成 27！
+if [ -f "scripts/utils.bash" ]; then
+    sed -i 's/30\.0\.16248370/27.2.12479018/g' scripts/utils.bash
+    sed -i 's/ndk\/30\.0\.16248370/ndk\/27.2.12479018/g' scripts/utils.bash
+fi
+
 source ./scripts/utils.bash
 
-# ================= 2. 复制系统依赖 =================
+# ================= 2. 复制依赖 =================
 cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
 cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH} ${NDK_TOOLCHAIN}/devkit.info || true
 
-# ================= 3. 获取 JDK 28 源码 =================
+# ================= 3. 拉取并处理 JDK 28 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
-echo "🔥 正在克隆 OpenJDK 28 源码（锁定分支，避免补丁冲突）..."
+echo "🔥 正在克隆 JDK 28..."
 git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# 尝试应用 28 的补丁
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
-    if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
-        echo "📦 正在打补丁..."
+    if [ -f "${PATCH_FILE}" ]; then
         sed -i -e 's/\r//' "${PATCH_FILE}"
-        # 在 28 的源码上，大部分补丁应该能完美打上
         git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
     fi
 fi
 
-# 物理擦除 C++ 异常宏冲突（虽然 28 上可能不需要，但做个保险）
-find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
-
-# ================= 4. Bionic 终极欺骗头文件（兜底保障） =================
-echo "🔧 生成 Bionic 兼容欺骗头文件..."
+# ================= 4. 终极黑魔法欺骗头文件 =================
+echo "🔧 注入 C/C++ 极端兼容头文件..."
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #include <unistd.h>
 #include <dlfcn.h>
 #include <spawn.h>
 
-/* 强制擦除 NDK 无法识别的关键字 */
+// 🔥 针对 NDK 30 报错：物理掐死 Clang 的 _Nonnull，变成空字符串
 #define _Nonnull
 #define _Nullable
 #define __nonnull(x)
 #define __nullable
+#define _Nullable_result
 
 #ifndef _CS_GNU_LIBC_VERSION
 #define _CS_GNU_LIBC_VERSION -1
@@ -80,23 +81,20 @@ extern "C" {
 #endif // __ANDROID__
 EOC
 
-# 干掉可能存在的 glibc 硬检查
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-# ================= 5. Configure 配置 =================
-echo "⚙️ 开始执行 configure..."
-# JDK 28 的版本标识
-export VERSION_PRE="ea"
-export DEBUG_SYMBOLS_LEVEL="1"
-
+# ================= 5. 配置阶段：强行让宿主机也用 Clang =================
+echo "⚙️ 开始执行 configure (全员 Clang)..."
 bash ./configure \
-      BUILD_CC="gcc" \
-      BUILD_CXX="g++" \
+      BUILD_CC="clang" \
+      BUILD_CXX="clang++" \
       BUILD_CFLAGS="" \
       BUILD_CXXFLAGS="" \
       CC="${NDK_BIN}/aarch64-linux-android26-clang" \
       CXX="${NDK_BIN}/aarch64-linux-android26-clang++" \
-      --with-version-pre="${VERSION_PRE}" \
+      --with-build-cc="clang" \
+      --with-build-cxx="clang++" \
+      --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
       --with-vendor-vm-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -116,7 +114,7 @@ bash ./configure \
       --disable-warnings-as-errors \
       --enable-headless-only=yes \
       --with-debug-level=release \
-      --with-native-debug-symbols-level=${DEBUG_SYMBOLS_LEVEL} \
+      --with-native-debug-symbols-level=1 \
       --with-fontconfig-include="${DEPS_INCLUDE_DIR}" \
       --with-devkit="${NDK_TOOLCHAIN}" \
       --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
@@ -139,13 +137,13 @@ if [[ "$error_code" -ne 0 ]]; then
   exit $error_code
 fi
 
-# ================= 6. 高速并行编译 =================
+# ================= 6. 编译 =================
 cd ./build/${TARGET} || exit 1
-echo "🚀 启动高性能并行编译 (JDK 28)..."
+echo "🚀 开启高速编译..."
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
-BUILD_CC="gcc" \
-BUILD_CXX="g++" \
+BUILD_CC="clang" \
+BUILD_CXX="clang++" \
 BUILD_CFLAGS="" \
 BUILD_CXXFLAGS="" \
 BUILD_LDFLAGS="" || error_code=$?
@@ -155,7 +153,7 @@ if [[ "${error_code}" -ne 0 ]]; then
   exit ${error_code}
 fi
 
-# ================= 7. 产物打包与分发 =================
+# ================= 7. 产物处理 =================
 cd ${CURRENT_DIR}
 cd_to_script_dir
 bash ./remove_debuginfo.bash || true
