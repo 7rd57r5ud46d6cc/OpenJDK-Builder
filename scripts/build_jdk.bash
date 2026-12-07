@@ -8,7 +8,7 @@ export CXXFLAGS=""
 export LDFLAGS=""
 export CPPFLAGS=""
 
-# 强行把所有版本的 NDK 环境变量全部指向 27
+# 强行锁死 NDK 27
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -17,10 +17,9 @@ export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="${NDK_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 🚨 抓内鬼：把 utils.bash 里的 NDK 30 全部干掉，替换成 27！
+# 抓内鬼
 if [ -f "scripts/utils.bash" ]; then
     sed -i 's/30\.0\.16248370/27.2.12479018/g' scripts/utils.bash
-    sed -i 's/ndk\/30\.0\.16248370/ndk\/27.2.12479018/g' scripts/utils.bash
 fi
 
 source ./scripts/utils.bash
@@ -53,7 +52,6 @@ cat << 'EOC' > /tmp/android_fix.hpp
 #include <dlfcn.h>
 #include <spawn.h>
 
-// 🔥 针对 NDK 30 报错：物理掐死 Clang 的 _Nonnull，变成空字符串
 #define _Nonnull
 #define _Nullable
 #define __nonnull(x)
@@ -83,17 +81,16 @@ EOC
 
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-# ================= 5. 配置阶段：强行让宿主机也用 Clang =================
+# ================= 5. 配置阶段：把宿主机编译器写成环境变量 =================
 echo "⚙️ 开始执行 configure (全员 Clang)..."
+# 注意这里：移除了不支持的 --with-build-cc，改用前置环境变量
+BUILD_CC="clang" \
+BUILD_CXX="clang++" \
+BUILD_CFLAGS="" \
+BUILD_CXXFLAGS="" \
+CC="${NDK_BIN}/aarch64-linux-android26-clang" \
+CXX="${NDK_BIN}/aarch64-linux-android26-clang++" \
 bash ./configure \
-      BUILD_CC="clang" \
-      BUILD_CXX="clang++" \
-      BUILD_CFLAGS="" \
-      BUILD_CXXFLAGS="" \
-      CC="${NDK_BIN}/aarch64-linux-android26-clang" \
-      CXX="${NDK_BIN}/aarch64-linux-android26-clang++" \
-      --with-build-cc="clang" \
-      --with-build-cxx="clang++" \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
