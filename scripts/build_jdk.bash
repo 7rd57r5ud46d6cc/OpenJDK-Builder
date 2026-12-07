@@ -37,7 +37,7 @@ echo "🔥 正在克隆最新源码..."
 git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 3. 尝试打补丁（能打多少打多少） =================
+# ================= 3. 应用补丁与清理 =================
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
@@ -46,13 +46,10 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# 清理不需要的异常宏（防止 C++ 语法错误）
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
-
-# 干掉 glibc 版本的硬检查
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-# ================= 4. 终极头文件注入（绝不伪造 GLIBC） =================
+# ================= 4. 终极头文件注入（带 C/C++ 隔离） =================
 echo "🔧 生成 Bionic 兼容欺骗头文件..."
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
@@ -73,11 +70,16 @@ cat << 'EOC' > /tmp/android_fix.hpp
 #define CLK_TCK sysconf(_SC_CLK_TCK)
 #endif
 
+#ifdef __cplusplus
 extern "C" {
+#endif
     static inline int dlinfo(void* handle, int request, void* info) { return -1; }
     static inline int getloadavg(double loadavg[], int nelem) { return -1; }
+#ifdef __cplusplus
 }
 #endif
+
+#endif // __ANDROID__
 EOC
 
 echo "✅ 准备完毕！"
@@ -94,7 +96,6 @@ else
    DEBUG_SYMBOLS_LEVEL="1"
 fi
 
-# 🔥 核心大招：在 configure 阶段显式指定宿主机编译器为纯净 gcc/g++
 bash ./configure \
       BUILD_CC="gcc" \
       BUILD_CXX="g++" \
@@ -145,7 +146,6 @@ fi
 
 cd ./build/${TARGET} || exit 1
 
-# 🔥 编译阶段再次封印污染
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
 BUILD_CC="gcc" \
