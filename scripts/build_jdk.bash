@@ -1,23 +1,20 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 核心环境变量 =================
+# ================= 1. 清理环境，但保留 YAML 注入的 NDK 27 =================
 unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 export CFLAGS=""
 export CXXFLAGS=""
 export LDFLAGS=""
 export CPPFLAGS=""
 
-# 强行锁死 NDK 27
-export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
-export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
+# 打印一下当前的 NDK 路径，方便排错
+echo "🎯 当前使用的 NDK 路径为: ${ANDROID_NDK_HOME}"
 
 export NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="${NDK_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 抓内鬼
+# 以防万一，再把 utils.bash 里的 30 全替换成 27
 if [ -f "scripts/utils.bash" ]; then
     sed -i 's/30\.0\.16248370/27.2.12479018/g' scripts/utils.bash
 fi
@@ -29,13 +26,14 @@ cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
 cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
 cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH} ${NDK_TOOLCHAIN}/devkit.info || true
 
-# ================= 3. 拉取并处理 JDK 28 =================
+# ================= 3. 拉取 JDK 28 源码 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
-echo "🔥 正在克隆 JDK 28..."
+echo "🔥 正在克隆 JDK 28 源码..."
 git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
+# ================= 4. 源码补丁与终极清理 =================
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ]; then
@@ -44,20 +42,20 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# ================= 4. 终极黑魔法欺骗头文件 =================
-echo "🔧 注入 C/C++ 极端兼容头文件..."
+# 物理级擦除所有会引起 NDK 异常规范报错的 noexcept
+find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g; s/noexcept//g' {} +
+
+# ================= 5. 欺骗头文件 =================
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #include <unistd.h>
 #include <dlfcn.h>
 #include <spawn.h>
-
 #define _Nonnull
 #define _Nullable
 #define __nonnull(x)
 #define __nullable
 #define _Nullable_result
-
 #ifndef _CS_GNU_LIBC_VERSION
 #define _CS_GNU_LIBC_VERSION -1
 #endif
@@ -67,7 +65,6 @@ cat << 'EOC' > /tmp/android_fix.hpp
 #ifndef RTLD_DI_LINKMAP
 #define RTLD_DI_LINKMAP 2
 #endif
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -81,9 +78,8 @@ EOC
 
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-# ================= 5. 配置阶段：把宿主机编译器写成环境变量 =================
-echo "⚙️ 开始执行 configure (全员 Clang)..."
-# 注意这里：移除了不支持的 --with-build-cc，改用前置环境变量
+# ================= 6. Configure (全员 Clang) =================
+echo "⚙️ 开始执行 configure (宿主机使用 Clang)..."
 BUILD_CC="clang" \
 BUILD_CXX="clang++" \
 BUILD_CFLAGS="" \
@@ -134,9 +130,9 @@ if [[ "$error_code" -ne 0 ]]; then
   exit $error_code
 fi
 
-# ================= 6. 编译 =================
+# ================= 7. Make 编译 =================
 cd ./build/${TARGET} || exit 1
-echo "🚀 开启高速编译..."
+echo "🚀 开启高速编译 (宿主机使用 Clang)..."
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
 BUILD_CC="clang" \
@@ -150,7 +146,6 @@ if [[ "${error_code}" -ne 0 ]]; then
   exit ${error_code}
 fi
 
-# ================= 7. 产物处理 =================
 cd ${CURRENT_DIR}
 cd_to_script_dir
 bash ./remove_debuginfo.bash || true
