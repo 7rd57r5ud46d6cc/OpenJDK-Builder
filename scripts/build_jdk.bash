@@ -1,7 +1,14 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 锁定 NDK 27 环境 =================
+# ================= 1. 彻底清理交叉污染 =================
+unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
+export CFLAGS=""
+export CXXFLAGS=""
+export LDFLAGS=""
+export CPPFLAGS=""
+
+# 锁定 NDK 27
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -10,7 +17,6 @@ export NDK_PATH="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export NDK_BIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="${NDK_BIN}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 source ./scripts/utils.bash
 
 export NDK_TOOLCHAIN="${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64"
@@ -25,7 +31,7 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 2. 拉取源码并重置 =================
+# ================= 2. 拉取源码并打补丁 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 正在克隆最新源码..."
@@ -34,9 +40,7 @@ cd ${CURRENT_DIR}/openjdk || exit 1
 
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
-git checkout -- src/hotspot/os/linux/os_linux.cpp src/hotspot/os/posix/os_posix.cpp 2>/dev/null || true
 
-# ================= 3. 应用补丁与清理 =================
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
@@ -47,41 +51,30 @@ fi
 
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# ================= 4. 终极宏欺骗注入 =================
-echo "🔧 正在注入 Bionic 兼容欺骗代码..."
-cat << 'EOC' > /tmp/android_fix.hpp
-#ifdef __ANDROID__
-#include <unistd.h>
-#include <dlfcn.h>
-#include <spawn.h>
-#ifndef _CS_GNU_LIBC_VERSION
-#define _CS_GNU_LIBC_VERSION -1
-#endif
-#ifndef _CS_GNU_LIBPTHREAD_VERSION
-#define _CS_GNU_LIBPTHREAD_VERSION -1
-#endif
-#ifndef RTLD_DI_LINKMAP
-#define RTLD_DI_LINKMAP 2
-#endif
-#ifndef CLK_TCK
-#define CLK_TCK sysconf(_SC_CLK_TCK)
-#endif
-extern "C" {
-    static inline int dlinfo(void* handle, int request, void* info) { return -1; }
-    static inline int getloadavg(double loadavg[], int nelem) { return -1; }
-}
-#endif
-EOC
+# ================= 3. 终极物理阉割 (不伪造 GLIBC，直接删报错代码) =================
+echo "🔧 正在物理阉割 os_linux.cpp 中的 glibc 报错代码..."
 
-sed -i '1r /tmp/android_fix.hpp' src/hotspot/os/linux/os_linux.cpp
-sed -i '1r /tmp/android_fix.hpp' src/hotspot/os/posix/os_posix.cpp
+# 删掉 glibc 版本检测的硬报错
+sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-echo "✅ 源码注入完毕！"
+# 强制替换掉 confstr 相关的报错调用 (直接给编译器喂死数据)
+sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0;/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0;/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
+
+# 把 dlinfo 物理阉割
+sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1; \/\/ Android bypass/g' src/hotspot/os/linux/os_linux.cpp
+
+# 把 getloadavg 物理阉割
+sed -i 's/::getloadavg(loadavg, 3)/-1/g' src/hotspot/os/posix/os_posix.cpp
+
+echo "✅ 源码物理阉割完毕！"
 echo ""
 PrintConfigurationInfo
 echo ""
 
-# ================= 5. 配置编译 =================
+# ================= 4. 运行 Configure =================
 if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
@@ -90,9 +83,12 @@ else
    DEBUG_SYMBOLS_LEVEL="1"
 fi
 
-# 🔥 采纳 Gemini 的建议，修正 CXXFLAGS 变量，并彻底洗净专属参数
+# 🔥 彻底净化 Clang 专属参数，且强制赋值给真正的 CFLAGS 变量再传进去
 SAFE_CFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' 2>/dev/null)
 SAFE_CXXFLAGS=$(echo "${CXXFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' 2>/dev/null)
+
+export CFLAGS="${SAFE_CFLAGS}"
+export CXXFLAGS="${SAFE_CXXFLAGS}"
 
 bash ./configure \
       --with-version-pre="${VERSION_PRE}" \
@@ -138,10 +134,11 @@ if [[ "$error_code" -ne 0 ]]; then
   exit $error_code
 fi
 
+# ================= 5. 编译 =================
 cd ./build/${TARGET} || exit 1
 
-# 🔥 终极物理隔绝：强行清空环境变量，且给 make 传入干净的宿主机参数
-echo "🚀 开始编译，已完全隔离宿主机 GCC 参数..."
+echo "🚀 开始编译，已彻底封印宿主机 GCC 参数..."
+# 双重保险，不仅环境变量干净，显式传入 make 的也是空值
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
 BUILD_CC="gcc" \
