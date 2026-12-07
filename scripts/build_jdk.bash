@@ -1,7 +1,7 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 强制清理环境变量，防止交叉污染 =================
+# ================= 1. 锁定 NDK 27 环境 =================
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -25,7 +25,7 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 2. 绝对干净的源码重置 =================
+# ================= 2. 拉取源码并重置 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 正在克隆最新源码..."
@@ -37,12 +37,11 @@ if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
 fi
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# 立即重置关键文件，确保是纯净状态
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
 git checkout -- src/hotspot/os/linux/os_linux.cpp src/hotspot/os/posix/os_posix.cpp 2>/dev/null || true
 
-# ================= 3. 应用补丁并注入修复代码 =================
+# ================= 3. 打补丁与清理 =================
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
@@ -51,26 +50,49 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# 清理 C++ 异常规范冲突
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# 🔥 修复 os_linux.cpp 的 glibc 错误语法与缺失宏
-# 1. 直接删掉那句恶心的报错
+# ================= 4. 强力注入 Bionic 兼容 C++ 代码 =================
+echo "🔧 正在注入 Android Bionic 兼容代码 (os_linux.cpp & os_posix.cpp)..."
+
+# 准备一段兼容代码
+cat << 'EOC' > /tmp/android_stubs.hpp
+#ifndef ANDROID_BIONIC_STUBS_HPP
+#define ANDROID_BIONIC_STUBS_HPP
+#ifdef __ANDROID__
+#include <unistd.h>
+#include <dlfcn.h>
+#include <spawn.h>
+#ifndef CLK_TCK
+#define CLK_TCK sysconf(_SC_CLK_TCK)
+#endif
+extern "C" {
+    // 桩函数：欺骗编译器
+    static inline size_t confstr(int name, char* buf, size_t len) { return 0; }
+    static inline int getloadavg(double loadavg[], int nelem) { return -1; }
+    static inline int dlinfo(void* handle, int request, void* info) { return -1; }
+    // 针对 posix_spawn 的最基础桩
+    static inline int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* file_actions, const posix_spawnattr_t* attrp, char* const argv[], char* const envp[]) {
+        return -1; 
+    }
+}
+#endif
+#endif
+EOC
+
+# 在 os_linux.cpp 头部注入
+sed -i '1i #include "/tmp/android_stubs.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
-# 2. 安全注入宏定义，绝不破坏语法
-sed -i 's/#include "runtime\/osThread.hpp"/#include "runtime\/osThread.hpp"\n#ifndef _CS_GNU_LIBC_VERSION\n#define _CS_GNU_LIBC_VERSION 0\n#endif/' src/hotspot/os/linux/os_linux.cpp
 
-# 🔥 注入 Android 缺失的系统调用桩代码 (修复 dlinfo、getloadavg、posix_spawn)
-if ! grep -q "getloadavg_android_stub" src/hotspot/os/linux/os_linux.cpp; then
-    sed -i 's/#include <dlfcn.h>/#include <dlfcn.h>\n#ifdef __ANDROID__\nextern "C" int getloadavg(double loadavg[], int nelem) { return -1; }\n#endif/' src/hotspot/os/linux/os_linux.cpp
-fi
+# 在 os_posix.cpp 头部注入
+sed -i '1i #include "/tmp/android_stubs.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-echo "✅ 源码修复与注入完毕！"
+echo "✅ 源码兼容桩注入完毕！"
 echo ""
 PrintConfigurationInfo
 echo ""
 
-# ================= 4. 编译参数大清洗 =================
+# ================= 5. 彻底隔离宿主机与交叉编译参数 =================
 if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
@@ -79,7 +101,7 @@ else
    DEBUG_SYMBOLS_LEVEL="1"
 fi
 
-# 极其关键：过滤掉所有 host GCC 不认识的 Clang 专属参数！
+# 交叉编译器的安全参数（过滤 -mllvm 等）
 SAFE_CFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g' 2>/dev/null)
 SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g' 2>/dev/null)
 
@@ -128,7 +150,8 @@ if [[ "$error_code" -ne 0 ]]; then
 fi
 
 cd ./build/${TARGET} || exit 1
-make JOBS=6 images || error_code=$?
+# 这里我们显式隔离宿主机的编译器，使用纯净的 gcc 和 g++，绝不带 -mllvm
+make JOBS=6 images BUILD_CC="gcc" BUILD_CXX="g++" BUILD_CFLAGS="" BUILD_CXXFLAGS="" || error_code=$?
 
 if [[ "${error_code}" -ne 0 ]]; then
   echo "Build failure, exited with code ${error_code}."
