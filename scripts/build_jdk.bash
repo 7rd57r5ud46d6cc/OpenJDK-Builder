@@ -1,7 +1,12 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 绝对纯净的宿主环境 =================
+# ================= 1. 强制安装缺失的系统依赖 =================
+echo "📦 正在安装缺失的宿主依赖包 (fontconfig, x11 等)..."
+sudo apt-get update -qq
+sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip
+
+# ================= 2. 绝对纯净的宿主环境 =================
 unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS BUILD_CC BUILD_CXX BUILD_CFLAGS BUILD_CXXFLAGS BUILD_LDFLAGS
 
 export NDK_HOME_DIR="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
@@ -15,14 +20,23 @@ export PATH="$NDK_BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 source ./scripts/utils.bash
 sed -i 's/30\.0\.16248370/27.2.12479018/g' scripts/utils.bash || true
 
-# ================= 2. 克隆 JDK 28 =================
+# ================= 3. 依赖库路径准备 =================
+# 确保 include 目录存在
+mkdir -p ${DEPS_INCLUDE_DIR}
+# 强行复制刚刚安装的 fontconfig 头文件
+cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
+cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
+# 复制 devkit.info
+cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH} "$NDK_HOME_DIR/toolchains/llvm/prebuilt/linux-x86_64/devkit.info" || true
+
+# ================= 4. 克隆 JDK 28 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 克隆 JDK 28..."
 git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# 尝试打补丁，失败就生成 .rej 继续
+# 尝试打补丁
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ]; then
@@ -31,25 +45,19 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
-# ================= 3. 物理重写源码（直接干掉报错点） =================
+# ================= 5. 物理修改源码（干掉 glibc 依赖） =================
 echo "🔧 物理修改源码，干掉 glibc 和 posix_spawn 依赖..."
-
-# 1. 强行注释掉 os_linux.cpp 里的 confstr 检测块（因为 Android 没有 glibc）
 sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0; \/\/ Android Bypass/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ Android Bypass/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0; \/\/ Android Bypass/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);/\/\/ Android Bypass/g' src/hotspot/os/linux/os_linux.cpp
-
-# 2. 强行注释掉 dlinfo 和 RTLD_DI_LINKMAP
 sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1; \/\/ Android Bypass/g' src/hotspot/os/linux/os_linux.cpp
-
-# 3. 强行注释掉 getloadavg
 sed -i 's/::getloadavg(loadavg, 3)/-1/g' src/hotspot/os/posix/os_posix.cpp
 
-# 4. 擦除所有会导致 C++ 异常规范冲突的 noexcept
+# 擦除 noexcept
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g; s/noexcept//g' {} +
 
-# ================= 4. Configure =================
+# ================= 6. Configure =================
 echo "⚙️ 开始 Configure (完全隔离宿主参数)..."
 BUILD_CC="clang" \
 BUILD_CXX="clang++" \
@@ -99,10 +107,9 @@ if [[ "$error_code" -ne 0 ]]; then
   exit $error_code
 fi
 
-# ================= 5. 暴力清洗 spec.gmk 并 Make =================
+# ================= 7. 暴力清洗 spec.gmk 并 Make =================
 cd ./build/${TARGET} || exit 1
 
-# 🔥 终极杀招：直接去 spec.gmk 里，把所有会产生报错的参数物理删掉
 if [ -f "spec.gmk" ]; then
     echo "🧹 正在清洗 spec.gmk 中的 Clang 参数..."
     sed -i 's/-flimit-debug-info//g' spec.gmk
