@@ -1,7 +1,7 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 锁定 NDK 27 环境 =================
+# 1. 锁定 NDK 27 环境
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -25,23 +25,19 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 2. 拉取源码并重置 =================
+# 2. 克隆与补丁
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 正在克隆最新源码..."
 git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 
-if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
-    echo "❌ 错误：未找到 openjdk 目录！"
-    exit 1
-fi
 cd ${CURRENT_DIR}/openjdk || exit 1
 
+# 还原核心文件，确保干净
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
 git checkout -- src/hotspot/os/linux/os_linux.cpp src/hotspot/os/posix/os_posix.cpp 2>/dev/null || true
 
-# ================= 3. 打补丁与清理 =================
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
@@ -50,49 +46,25 @@ if [ "${TARGET_OS}" = "android" ]; then
     fi
 fi
 
+# 3. 清理 noexcept 并注入 Bionic 缺失的宏
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# ================= 4. 强力注入 Bionic 兼容 C++ 代码 =================
-echo "🔧 正在注入 Android Bionic 兼容代码 (os_linux.cpp & os_posix.cpp)..."
+echo "🔧 强行修复 os_linux.cpp 的 Bionic 缺失接口..."
+# 直接在 os_linux.cpp 头部注入宏定义
+sed -i '1i #ifdef __ANDROID__\n#ifndef _CS_GNU_LIBC_VERSION\n#define _CS_GNU_LIBC_VERSION -1\n#endif\n#ifndef _CS_GNU_LIBPTHREAD_VERSION\n#define _CS_GNU_LIBPTHREAD_VERSION -1\n#endif\n#ifndef RTLD_DI_LINKMAP\n#define RTLD_DI_LINKMAP 2\n#endif\n#endif' src/hotspot/os/linux/os_linux.cpp
 
-# 准备一段兼容代码
-cat << 'EOC' > /tmp/android_stubs.hpp
-#ifndef ANDROID_BIONIC_STUBS_HPP
-#define ANDROID_BIONIC_STUBS_HPP
-#ifdef __ANDROID__
-#include <unistd.h>
-#include <dlfcn.h>
-#include <spawn.h>
-#ifndef CLK_TCK
-#define CLK_TCK sysconf(_SC_CLK_TCK)
-#endif
-extern "C" {
-    // 桩函数：欺骗编译器
-    static inline size_t confstr(int name, char* buf, size_t len) { return 0; }
-    static inline int getloadavg(double loadavg[], int nelem) { return -1; }
-    static inline int dlinfo(void* handle, int request, void* info) { return -1; }
-    // 针对 posix_spawn 的最基础桩
-    static inline int posix_spawn(pid_t* pid, const char* path, const posix_spawn_file_actions_t* file_actions, const posix_spawnattr_t* attrp, char* const argv[], char* const envp[]) {
-        return -1; 
-    }
-}
-#endif
-#endif
-EOC
+# 把 dlinfo 替换为直接返回 -1，绕过 Bionic 缺失
+sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1; \/\/ Android bypass/' src/hotspot/os/linux/os_linux.cpp
 
-# 在 os_linux.cpp 头部注入
-sed -i '1i #include "/tmp/android_stubs.hpp"' src/hotspot/os/linux/os_linux.cpp
+# 干掉 glibc 的硬校验
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-# 在 os_posix.cpp 头部注入
-sed -i '1i #include "/tmp/android_stubs.hpp"' src/hotspot/os/posix/os_posix.cpp
-
-echo "✅ 源码兼容桩注入完毕！"
+echo "✅ 源码修复完毕！"
 echo ""
 PrintConfigurationInfo
 echo ""
 
-# ================= 5. 彻底隔离宿主机与交叉编译参数 =================
+# 4. 配置编译
 if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
@@ -101,9 +73,9 @@ else
    DEBUG_SYMBOLS_LEVEL="1"
 fi
 
-# 交叉编译器的安全参数（过滤 -mllvm 等）
-SAFE_CFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g' 2>/dev/null)
-SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g' 2>/dev/null)
+# 过滤交叉编译参数
+SAFE_CFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' 2>/dev/null)
+SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' 2>/dev/null)
 
 bash ./configure \
       --with-version-pre="${VERSION_PRE}" \
@@ -150,8 +122,16 @@ if [[ "$error_code" -ne 0 ]]; then
 fi
 
 cd ./build/${TARGET} || exit 1
-# 这里我们显式隔离宿主机的编译器，使用纯净的 gcc 和 g++，绝不带 -mllvm
-make JOBS=6 images BUILD_CC="gcc" BUILD_CXX="g++" BUILD_CFLAGS="" BUILD_CXXFLAGS="" || error_code=$?
+
+# 5. 彻底隔离宿主机编译参数，强制执行 make
+# 在 make 前面强制清空环境变量，并给 BUILD_CC 加上纯净参数
+env -u CFLAGS -u CXXFLAGS -u LDFLAGS \
+make JOBS=6 images \
+BUILD_CC="gcc" \
+BUILD_CXX="g++" \
+BUILD_CFLAGS="" \
+BUILD_CXXFLAGS="" \
+BUILD_LDFLAGS="" || error_code=$?
 
 if [[ "${error_code}" -ne 0 ]]; then
   echo "Build failure, exited with code ${error_code}."
