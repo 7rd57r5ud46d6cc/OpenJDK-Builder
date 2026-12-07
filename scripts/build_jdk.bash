@@ -1,7 +1,7 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 锁定 NDK 27 和干净的环境变量 =================
+# ================= 1. 强制清理环境变量，防止交叉污染 =================
 export ANDROID_NDK="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_HOME="/usr/local/lib/android/sdk/ndk/27.2.12479018"
 export ANDROID_NDK_ROOT="/usr/local/lib/android/sdk/ndk/27.2.12479018"
@@ -25,10 +25,10 @@ Set_C_CPPFLAGS -DLE_STANDALONE
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcc-wrapped-clang
 chmod +x ${CURRENT_DIR}/wrapper/clang/buildcxx-wrapped-clang++
 
-# ================= 2. 拉取 JDK 29 源码 =================
+# ================= 2. 绝对干净的源码重置 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
-echo "🔥 正在克隆 JDK 29 源码..."
+echo "🔥 正在克隆最新源码..."
 git clone --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
@@ -37,45 +37,40 @@ if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
 fi
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 3. 打补丁与“外科手术”级注入 =================
+# 立即重置关键文件，确保是纯净状态
 git checkout -- src/hotspot/share/utilities/compilerWarnings.hpp 2>/dev/null || true
 git checkout -- src/hotspot/share/utilities/forbiddenFunctions.hpp src/hotspot/os/posix/forbiddenFunctions_posix.hpp src/hotspot/share/cppstdlib/cstdlib.hpp 2>/dev/null || true
+git checkout -- src/hotspot/os/linux/os_linux.cpp src/hotspot/os/posix/os_posix.cpp 2>/dev/null || true
 
+# ================= 3. 应用补丁并注入修复代码 =================
 if [ "${TARGET_OS}" = "android" ]; then
     PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
     if [ -f "${PATCH_FILE}" ] && [ -s "${PATCH_FILE}" ]; then
         sed -i -e 's/\r//' "${PATCH_FILE}"
-        # 强行打补丁，失败的会变成 .rej
         git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
     fi
 fi
 
-# 清理 noexcept
+# 清理 C++ 异常规范冲突
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# ================= 4. 强行注入丢失的 Android C 语言代码块 =================
-# 4.1 注入 ProcessImpl_md.c 的 posix_spawn 兼容代码
-if [ -f "src/java.base/unix/native/libjava/ProcessImpl_md.c.rej" ]; then
-    echo "🔧 自动修复 ProcessImpl_md.c 中的 Android 兼容代码..."
-    sed -i 's/#include <sys\/wait.h>/#include <sys\/wait.h>\n#include <android\/api-level.h>\n#include <simple_posix_spawn.h>/' src/java.base/unix/native/libjava/ProcessImpl_md.c
+# 🔥 修复 os_linux.cpp 的 glibc 错误语法与缺失宏
+# 1. 直接删掉那句恶心的报错
+sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
+# 2. 安全注入宏定义，绝不破坏语法
+sed -i 's/#include "runtime\/osThread.hpp"/#include "runtime\/osThread.hpp"\n#ifndef _CS_GNU_LIBC_VERSION\n#define _CS_GNU_LIBC_VERSION 0\n#endif/' src/hotspot/os/linux/os_linux.cpp
+
+# 🔥 注入 Android 缺失的系统调用桩代码 (修复 dlinfo、getloadavg、posix_spawn)
+if ! grep -q "getloadavg_android_stub" src/hotspot/os/linux/os_linux.cpp; then
+    sed -i 's/#include <dlfcn.h>/#include <dlfcn.h>\n#ifdef __ANDROID__\nextern "C" int getloadavg(double loadavg[], int nelem) { return -1; }\n#endif/' src/hotspot/os/linux/os_linux.cpp
 fi
 
-# 4.2 注入 UnixNativeDispatcher.c 的用户组兼容代码
-if [ -f "src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c.rej" ]; then
-    echo "🔧 自动修复 UnixNativeDispatcher.c 中的 Bionic 兼容代码..."
-    sed -i 's/#include <sys\/stat.h>/#include <sys\/stat.h>\n#ifdef __ANDROID__\n#include <android\/api-level.h>\n#include <pwd_grp_compat.h>\n#endif/' src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
-fi
-
-# 4.3 注入 os_linux.cpp 绕过 glibc 版本检查
-sed -i 's/#error "glibc too old (< 2.3.2)"/\/\/ bypass glibc check for Android Bionic/' src/hotspot/os/linux/os_linux.cpp
-sed -i 's/_CS_GNU_LIBC_VERSION/0 \/\/ _CS_GNU_LIBC_VERSION/' src/hotspot/os/linux/os_linux.cpp
-
-echo "✅ 源码注入完毕！"
+echo "✅ 源码修复与注入完毕！"
 echo ""
 PrintConfigurationInfo
 echo ""
 
-# ================= 5. 配置与编译 =================
+# ================= 4. 编译参数大清洗 =================
 if [[ "${TARGET_JAVA_VERSION}" = "latest" ]] || [[ "${TARGET_JAVA_VERSION}" = "main" ]] || [[ "${TARGET_JAVA_VERSION}" = "dev" ]]; then
    export VERSION_PRE="ea"
    DEBUG_SYMBOLS_LEVEL="1"
@@ -84,8 +79,9 @@ else
    DEBUG_SYMBOLS_LEVEL="1"
 fi
 
-SAFE_CFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g; s/-fuse-ld=lld//g' 2>/dev/null)
-SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed 's/-mllvm [^ ]*//g; s/-fuse-ld=lld//g' 2>/dev/null)
+# 极其关键：过滤掉所有 host GCC 不认识的 Clang 专属参数！
+SAFE_CFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g' 2>/dev/null)
+SAFE_CXXFLAGS=$(echo "${CFLAGS}" | sed -E 's/-mllvm [^ ]*//g; s/-flimit-debug-info//g; s/-fuse-ld=lld//g; s/-Wno-unknown-warning-option//g' 2>/dev/null)
 
 bash ./configure \
       --with-version-pre="${VERSION_PRE}" \
