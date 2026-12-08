@@ -11,7 +11,7 @@ fi
 
 echo "📦 正在安装系统依赖..."
 sudo apt-get update -qq
-sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang
+sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang alsa-utils libasound2-dev
 
 # ================= 2. 强行锁死 NDK 27 与 Clang =================
 unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS BUILD_CC BUILD_CXX
@@ -22,7 +22,6 @@ export PATH="$NDK_BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/b
 source ${CURRENT_DIR}/scripts/utils.bash
 sed -i 's/30\.0\.16248370/27.2.12479018/g' ${CURRENT_DIR}/scripts/utils.bash || true
 
-# 强制把 CC/CXX 拉回 NDK 27，防止被 utils.bash 内部覆盖
 export CC="${NDK_BIN}/aarch64-linux-android26-clang"
 export CXX="${NDK_BIN}/aarch64-linux-android26-clang++"
 export LD="${NDK_BIN}/ld.lld"
@@ -39,15 +38,14 @@ echo "🔥 克隆 JDK 28..."
 git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 4. 暴力修改源码，替代损坏的补丁 =================
-echo "🔧 暴力重写源码，绕过损坏的补丁..."
+# ================= 4. 暴力重写源码（解决所有兼容性检测） =================
+echo "🔧 暴力重写源码..."
 
-# 4.1 修复 make 文件
-find make/ -type f -exec sed -i 's/ifeq (\$(call isTargetOs, linux), true)/ifeq (\$(call isTargetOs, linux android), true)/g' {} +
-find make/ -type f -exec sed -i 's/ifneq (\$(OPENJDK_BUILD_OS), linux)/ifeq (\$(filter \$(OPENJDK_BUILD_OS), linux android), )/g' {} +
-find make/ -type f -exec sed -i 's/ifeq (\$(call isTargetOs, linux), false)/ifeq (\$(call isTargetOs, linux android), false)/g' {} +
+# 4.1 物理阉割 ALSA 检查（解决 Could not find alsa!）
+sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
+sed -i 's/ALSA_ENABLED/ALSA_DISABLED/g' make/autoconf/libraries.m4
 
-# 4.2 修复 C++ 源码的 glibc 依赖
+# 4.2 物理阉割 glibc 检查
 sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0;/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0;/g' src/hotspot/os/linux/os_linux.cpp
@@ -88,7 +86,6 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 5. 配置与编译 =================
 echo "⚙️ 开始 Configure (强制宿主机使用 Clang)..."
-# 注意：BUILD_CC 和 BUILD_CXX 必须作为 configure 脚本的变量传入，不能加 --with
 bash ./configure \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
@@ -129,10 +126,12 @@ bash ./configure \
       --with-memory-size=3072 \
       --with-jobs=6 || error_code=$?
 
-if [[ "$error_code" -ne 0 ]]; then
+# 修复 error_code 残留问题
+if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
   cat config.log
   exit $error_code
 fi
+error_code=0
 
 # 暴力清理 spec.gmk
 cd ./build/${TARGET} || exit 1
@@ -148,7 +147,7 @@ BUILD_CXX="clang++" \
 BUILD_CFLAGS="" \
 BUILD_CXXFLAGS="" || error_code=$?
 
-if [[ "${error_code}" -ne 0 ]]; then
+if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
   echo "Build failure, exited with code ${error_code}."
   exit ${error_code}
 fi
