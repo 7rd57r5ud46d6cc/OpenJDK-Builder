@@ -8,14 +8,20 @@ echo "📦 安装系统依赖..."
 sudo apt-get update -qq
 sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang
 
-# 加载被我们改得服服帖帖的 utils.bash
+# ================= 1. 加载纯净环境 =================
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 🔥 核心修复：直接使用 utils.bash 中精准计算出的 thecc 和 thecxx
+# 强制覆盖所有交叉编译工具，绝不让宿主机工具链混进来
 export CC="${thecc}"
 export CXX="${thecxx}"
 export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
+export AR="${NDK_TOOLCHAIN}/bin/llvm-ar"
+export STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip"
+export NM="${NDK_TOOLCHAIN}/bin/llvm-nm"
+export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
+export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
+export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
 # ================= 2. 克隆源码 =================
 cd ${CURRENT_DIR} || exit 1
@@ -24,8 +30,12 @@ echo "🔥 克隆 JDK 28..."
 git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 3. 源码暴力修复 =================
-echo "🔧 开始源码级修复..."
+# ================= 3. 源码暴力物理阉割 =================
+echo "🔧 开始源码级物理阉割..."
+# 🔥 核心修复 1：直接去源码里把 JSOUND 强行关掉，让它连查 ALSA 的机会都没有！
+sed -i 's/ENABLE_JSOUND=true/ENABLE_JSOUND=false/g' make/autoconf/libraries.m4
+
+# 修复 ELF_ST_TYPE 宏冲突
 python3 - << 'PYEOF'
 from pathlib import Path
 p = Path("src/hotspot/share/utilities/elfFile.hpp")
@@ -41,6 +51,7 @@ if p.exists():
         p.write_text(text.replace(old, new, 1), encoding="utf-8")
 PYEOF
 
+# 物理干掉 glibc 检查
 sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0;/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0;/g' src/hotspot/os/linux/os_linux.cpp
@@ -49,8 +60,10 @@ sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1;
 sed -i 's/::getloadavg(loadavg, 3)/-1/g' src/hotspot/os/posix/os_posix.cpp
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
+# 安全清理 noexcept
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
+# 注入头文件欺骗
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #include <unistd.h>
@@ -78,13 +91,19 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 4. Configure =================
-echo "⚙️ 开始 Configure (使用精准的 thecc 和 thecxx)..."
-# 🔥 核心修复：在命令行里显式传入 CC 和 CXX
+echo "⚙️ 开始 Configure (已禁用 JSOUND，强行指定所有 binutils)..."
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
+      AR="${AR}" \
+      STRIP="${STRIP}" \
+      NM="${NM}" \
+      OBJCOPY="${OBJCOPY}" \
+      OBJDUMP="${OBJDUMP}" \
+      RANLIB="${RANLIB}" \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
+      --disable-jsound \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -135,11 +154,16 @@ if [ -f "spec.gmk" ]; then
 fi
 
 echo "🚀 开启编译..."
-# 同样在 make 阶段显式传入 CC 和 CXX，确保子模块不乱调编译器
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
 CC="${thecc}" \
 CXX="${thecxx}" \
+AR="${AR}" \
+STRIP="${STRIP}" \
+NM="${NM}" \
+OBJCOPY="${OBJCOPY}" \
+OBJDUMP="${OBJDUMP}" \
+RANLIB="${RANLIB}" \
 BUILD_CC="clang" \
 BUILD_CXX="clang++" || error_code=$?
 
