@@ -1,51 +1,69 @@
 #!/bin/bash
 set +e
 
-# ================= 1. 强制修复路径与依赖 =================
 cd $(dirname "$0")/..
 CURRENT_DIR=$(pwd)
-if [ ! -f "${CURRENT_DIR}/scripts/utils.bash" ]; then
-    echo "❌ 错误：未找到 utils.bash，请确保在正确的目录执行！"
-    exit 1
-fi
 
-echo "📦 正在安装系统依赖..."
+echo "📦 安装系统依赖..."
 sudo apt-get update -qq
-sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang alsa-utils libasound2-dev
+sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang
 
-# ================= 2. 强行锁死 NDK 27 与 Clang =================
-unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS BUILD_CC BUILD_CXX
+# ================= 2. 重写 utils.bash，断绝一切 NDK 30 的念想 =================
 export NDK_HOME_DIR="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
 export NDK_BIN="$NDK_HOME_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
 export PATH="$NDK_BIN:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-source ${CURRENT_DIR}/scripts/utils.bash
-sed -i 's/30\.0\.16248370/27.2.12479018/g' ${CURRENT_DIR}/scripts/utils.bash || true
+# 🔥 直接原地重写 utils.bash，强制它使用 NDK 27
+cat << 'EOC' > ${CURRENT_DIR}/scripts/utils.bash
+#!/bin/bash
+export NDK_PATH="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
+export TOOLCHAIN_PATH="${NDK_PATH}/toolchains/llvm/prebuilt/linux-x86_64"
+export SYSROOT="${TOOLCHAIN_PATH}/sysroot"
+export CC="${TOOLCHAIN_PATH}/bin/aarch64-linux-android26-clang"
+export CXX="${TOOLCHAIN_PATH}/bin/aarch64-linux-android26-clang++"
+export LD="${TOOLCHAIN_PATH}/bin/ld.lld"
+export AR="${TOOLCHAIN_PATH}/bin/llvm-ar"
+export NM="${TOOLCHAIN_PATH}/bin/llvm-nm"
+export STRIP="${TOOLCHAIN_PATH}/bin/llvm-strip"
+export OBJCOPY="${TOOLCHAIN_PATH}/bin/llvm-objcopy"
+export OBJDUMP="${TOOLCHAIN_PATH}/bin/llvm-objdump"
+export RANLIB="${TOOLCHAIN_PATH}/bin/llvm-ranlib"
+export CFLAGS_OS_DEF_JVM="-DLINUX -D_ALLBSD_SOURCE -DANDROID -D_FILE_OFFSET_BITS=64"
+EOC
 
+source ${CURRENT_DIR}/scripts/utils.bash
+
+# 强制覆盖交叉编译器
 export CC="${NDK_BIN}/aarch64-linux-android26-clang"
 export CXX="${NDK_BIN}/aarch64-linux-android26-clang++"
 export LD="${NDK_BIN}/ld.lld"
 
-mkdir -p ${DEPS_INCLUDE_DIR}
-cp -R /usr/include/fontconfig ${DEPS_INCLUDE_DIR} || true
-cp -R /usr/include/X11 ${DEPS_INCLUDE_DIR} || true
-cp ${CURRENT_DIR}/devkit_info/devkit.info.${TARGET_ARCH} "$NDK_HOME_DIR/toolchains/llvm/prebuilt/linux-x86_64/devkit.info" || true
-
-# ================= 3. 克隆 JDK 28 =================
+# ================= 3. 克隆源码 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 克隆 JDK 28..."
 git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 4. 暴力重写源码（解决所有兼容性检测） =================
-echo "🔧 暴力重写源码..."
+# ================= 4. 精准源码修复 =================
+echo "🔧 开始源码级修复..."
+# 修复 elfFile.hpp
+python3 - << 'PYEOF'
+from pathlib import Path
+p = Path("src/hotspot/share/utilities/elfFile.hpp")
+if p.exists():
+    text = p.read_text(encoding="utf-8")
+    old = "#define ELF_ST_TYPE ELF64_ST_TYPE"
+    new = """#if defined(__ANDROID__)
+#define ELF_ST_TYPE(x) ((x) & 0xf)
+#elif !defined(ELF_ST_TYPE)
+#define ELF_ST_TYPE ELF64_ST_TYPE
+#endif"""
+    if old in text:
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+PYEOF
 
-# 4.1 物理阉割 ALSA 检查（解决 Could not find alsa!）
-sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
-sed -i 's/ALSA_ENABLED/ALSA_DISABLED/g' make/autoconf/libraries.m4
-
-# 4.2 物理阉割 glibc 检查
+# 物理干掉 glibc 检查
 sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0;/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
 sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0;/g' src/hotspot/os/linux/os_linux.cpp
@@ -54,10 +72,10 @@ sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1;
 sed -i 's/::getloadavg(loadavg, 3)/-1/g' src/hotspot/os/posix/os_posix.cpp
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
-# 4.3 清理 noexcept
-find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g; s/noexcept//g' {} +
+# 安全清理 noexcept
+find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# 4.4 强行注入 Android 桩代码
+# 注入头文件
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #include <unistd.h>
@@ -85,12 +103,10 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 5. 配置与编译 =================
-echo "⚙️ 开始 Configure (强制宿主机使用 Clang)..."
+echo "⚙️ 开始 Configure..."
 bash ./configure \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
-      BUILD_CFLAGS="" \
-      BUILD_CXXFLAGS="" \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -126,7 +142,6 @@ bash ./configure \
       --with-memory-size=3072 \
       --with-jobs=6 || error_code=$?
 
-# 修复 error_code 残留问题
 if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
   cat config.log
   exit $error_code
@@ -143,9 +158,7 @@ echo "🚀 开启编译..."
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
 BUILD_CC="clang" \
-BUILD_CXX="clang++" \
-BUILD_CFLAGS="" \
-BUILD_CXXFLAGS="" || error_code=$?
+BUILD_CXX="clang++" || error_code=$?
 
 if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
   echo "Build failure, exited with code ${error_code}."
