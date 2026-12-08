@@ -74,11 +74,7 @@ jobs:
           distribution: 'zulu'
           java-version: ${{ env.TARGET_JAVA_VERSION == '28' && '27' || '25' }}
 
-      - name: Install dependencies
-        run: |
-          chmod +x ./scripts/install_deps.bash
-          ./scripts/install_deps.bash
-
+      # 🔥 核心修改：把 NDK 的安装提前到这里！
       - name: Set up Android NDK
         run: |
           NDK_VERSION="27.2.12479018"
@@ -90,16 +86,20 @@ jobs:
           NDK_PATH="$SDK_ROOT/ndk/$NDK_VERSION"
           echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_LATEST_HOME=$NDK_PATH" >> "$GITHUB_ENV"
           
-          # 核心：将 NDK 27 的 toolchain 路径写入 PATH 最前面
           echo "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: |
+          chmod +x ./scripts/install_deps.bash
+          ./scripts/install_deps.bash
 
       - name: Build JDK
         run: |
           sudo chmod +x ./scripts/build_jdk.bash
           bash ./scripts/build_jdk.bash
 
-      # 注意：如果你编译产物的名字不是以 jdk28 或 jre28 开头，请把下面的 * 加上
       - name: Upload JRE build artifacts
         uses: actions/upload-artifact@v4
         with:
