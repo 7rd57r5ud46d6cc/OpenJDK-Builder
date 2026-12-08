@@ -8,9 +8,14 @@ echo "📦 安装系统依赖..."
 sudo apt-get update -qq
 sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang
 
-# 加载已经被我们改干净的 utils.bash
+# 加载被我们改得服服帖帖的 utils.bash
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# 🔥 核心修复：直接使用 utils.bash 中精准计算出的 thecc 和 thecxx
+export CC="${thecc}"
+export CXX="${thecxx}"
+export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
 
 # ================= 2. 克隆源码 =================
 cd ${CURRENT_DIR} || exit 1
@@ -73,8 +78,11 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 4. Configure =================
-echo "⚙️ 开始 Configure (严格遵循 API)..."
+echo "⚙️ 开始 Configure (使用精准的 thecc 和 thecxx)..."
+# 🔥 核心修复：在命令行里显式传入 CC 和 CXX
 bash ./configure \
+      CC="${thecc}" \
+      CXX="${thecxx}" \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
       --with-version-pre="ea" \
@@ -127,8 +135,11 @@ if [ -f "spec.gmk" ]; then
 fi
 
 echo "🚀 开启编译..."
+# 同样在 make 阶段显式传入 CC 和 CXX，确保子模块不乱调编译器
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
+CC="${thecc}" \
+CXX="${thecxx}" \
 BUILD_CC="clang" \
 BUILD_CXX="clang++" || error_code=$?
 
