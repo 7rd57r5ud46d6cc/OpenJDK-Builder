@@ -6,12 +6,13 @@ CURRENT_DIR=$(pwd)
 
 echo "📦 安装系统依赖..."
 sudo apt-get update -qq
-sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev libcups2-dev unzip zip clang
+sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev unzip zip clang
 
 # ================= 1. 加载纯净环境 =================
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
+# 强制绑定交叉编译工具
 export CC="${thecc}"
 export CXX="${thecxx}"
 export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
@@ -32,8 +33,9 @@ cd ${CURRENT_DIR}/openjdk || exit 1
 # ================= 3. 源码暴力物理阉割 =================
 echo "🔧 开始源码级物理阉割..."
 
-# 🔥 核心修复：强制将 NEEDS_LIB_ALSA 设为 false，绕过 ALSA 检测
+# 强行将 ALSA 和 CUPS 的底层依赖检查全部设为 false
 sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
+sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
 
 # 修复 ELF_ST_TYPE 宏冲突
 python3 - << 'PYEOF'
@@ -91,7 +93,7 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 4. Configure =================
-echo "⚙️ 开始 Configure (已强制禁用 ALSA 检测)..."
+echo "⚙️ 开始 Configure (已强制禁用 CUPS 和 JSOUND)..."
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
@@ -103,6 +105,7 @@ bash ./configure \
       RANLIB="${RANLIB}" \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
+      --disable-cups \
       --disable-jsound \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
@@ -128,7 +131,6 @@ bash ./configure \
       --with-fontconfig-include="${DEPS_INCLUDE_DIR}" \
       --with-devkit="${NDK_TOOLCHAIN}" \
       --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
-      --with-cups-include="${CUPS_DIR}" \
       --with-extra-cflags="-DLE_STANDALONE" \
       --with-extra-cxxflags="-DLE_STANDALONE" \
       --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
