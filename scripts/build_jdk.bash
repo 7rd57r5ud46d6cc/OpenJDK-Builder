@@ -33,7 +33,7 @@ cd ${CURRENT_DIR}/openjdk || exit 1
 # ================= 3. 源码暴力物理阉割 =================
 echo "🔧 开始源码级物理阉割..."
 
-# 强行将 ALSA 和 CUPS 的底层依赖检查全部设为 false
+# 🔥 核心修复：直接在源码里把 CUPS 和 ALSA 的依赖需求干掉
 sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
 sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
 
@@ -93,7 +93,8 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 4. Configure =================
-echo "⚙️ 开始 Configure (已强制禁用 CUPS 和 JSOUND)..."
+echo "⚙️ 开始 Configure (移除所有假命令)..."
+# 🔥 修正点：删除了不存在的 --disable-cups，改为通过源码 sed 解决
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
@@ -105,7 +106,6 @@ bash ./configure \
       RANLIB="${RANLIB}" \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
-      --disable-cups \
       --disable-jsound \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
