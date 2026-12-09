@@ -1,0 +1,77 @@
+--- a/make/autoconf/libraries.m4
++++ b/make/autoconf/libraries.m4
+@@ -50,7 +50,7 @@
+   fi
+ 
+-  if test "x$OPENJDK_TARGET_OS" = xlinux; then
++  if test "x$OPENJDK_TARGET_OS" = xlinux -a "x$OPENJDK_TARGET_OS" != xandroid; then
+     NEEDS_LIB_ALSA=true
+   else
+     NEEDS_LIB_ALSA=false
+@@ -60,7 +60,7 @@
+     fi
+   fi
+ 
+-  if test "x$OPENJDK_TARGET_OS" = xlinux; then
++  if test "x$OPENJDK_TARGET_OS" = xlinux -a "x$OPENJDK_TARGET_OS" != xandroid; then
+     NEEDS_LIB_CUPS=true
+   else
+     NEEDS_LIB_CUPS=false
+@@ -75,7 +75,7 @@
+     fi
+   fi
+ 
+-  if test "x$OPENJDK_TARGET_OS" = xlinux -o "x$OPENJDK_TARGET_OS" = xwindows; then
++  if test "x$OPENJDK_TARGET_OS" = xwindows; then
+     NEEDS_LIB_FONTCONFIG=true
+   else
+     NEEDS_LIB_FONTCONFIG=false
+--- a/src/hotspot/os/linux/os_linux.cpp
++++ b/src/hotspot/os/linux/os_linux.cpp
+@@ -742,12 +742,7 @@
+   // Find the OS release info.
+   char* str = os::strdup("Linux");
+   
+-  size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);
+-  if (n > 0) {
+-    str = (char*)os::malloc(n, mtInternal);
+-    confstr(_CS_GNU_LIBC_VERSION, str, n);
+-  }
+-
++  // Android Bionic libc doesn't support confstr
+   return str;
+ }
+ 
+@@ -2067,7 +2062,7 @@
+   struct link_map *lmap;
+   char* real_name;
+   // The dynamic linker lock is held while doing this.
+-  int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);
++  int res_dli = -1; // Android bypass
+   if (res_dli == 0) {
+     real_name = os::strdup(lmap->l_name);
+   } else {
+--- a/src/hotspot/os/posix/os_posix.cpp
++++ b/src/hotspot/os/posix/os_posix.cpp
+@@ -1470,7 +1470,7 @@
+ }
+ 
+ int os::loadavg(double loadavg[], int nelem) {
+-  return ::getloadavg(loadavg, nelem);
++  return -1; // Android bypass
+ }
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+--- a/src/hotspot/share/utilities/elfFile.hpp
++++ b/src/hotspot/share/utilities/elfFile.hpp
+@@ -35,7 +35,11 @@
+ #define ELF_ADDR        Elf64_Addr
+ #define ELF_AUXV        Elf64_auxv_t
+ 
++#if defined(__ANDROID__)
++#define ELF_ST_TYPE(x) ((x) & 0xf)
++#elif !defined(ELF_ST_TYPE)
+ #define ELF_ST_TYPE     ELF64_ST_TYPE
++#endif
+ 
+ #else
