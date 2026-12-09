@@ -12,7 +12,6 @@ sudo apt-get install -y -qq libfontconfig1-dev libx11-dev libxext-dev libxrender
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 强制覆盖所有交叉编译工具，绝不让宿主机工具链混进来
 export CC="${thecc}"
 export CXX="${thecxx}"
 export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
@@ -32,8 +31,9 @@ cd ${CURRENT_DIR}/openjdk || exit 1
 
 # ================= 3. 源码暴力物理阉割 =================
 echo "🔧 开始源码级物理阉割..."
-# 🔥 核心修复 1：直接去源码里把 JSOUND 强行关掉，让它连查 ALSA 的机会都没有！
-sed -i 's/ENABLE_JSOUND=true/ENABLE_JSOUND=false/g' make/autoconf/libraries.m4
+
+# 🔥 核心修复：强制将 NEEDS_LIB_ALSA 设为 false，绕过 ALSA 检测
+sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
 
 # 修复 ELF_ST_TYPE 宏冲突
 python3 - << 'PYEOF'
@@ -91,7 +91,7 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 4. Configure =================
-echo "⚙️ 开始 Configure (已禁用 JSOUND，强行指定所有 binutils)..."
+echo "⚙️ 开始 Configure (已强制禁用 ALSA 检测)..."
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
