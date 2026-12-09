@@ -299,7 +299,7 @@ index f40921e243474..37b1d42e09d12 100644
    MODULES_FILTER += jdk.jpackage
  endif
  
-@@ -82,3 +82,6 @@ SRC_SUBDIRS += $(OPENJDK_TARGET_OS)/classes
+@@ -82,3 +82,7 @@ SRC_SUBDIRS += $(OPENJDK_TARGET_OS)/classes
  ifneq ($(OPENJDK_TARGET_OS), $(OPENJDK_TARGET_OS_TYPE))
    SRC_SUBDIRS += $(OPENJDK_TARGET_OS_TYPE)/classes
  endif
@@ -307,6 +307,7 @@ index f40921e243474..37b1d42e09d12 100644
 +  SRC_SUBDIRS += linux/classes
 +endif
  SRC_SUBDIRS += share/classes
+ 
 diff --git a/make/common/modules/GensrcProperties.gmk b/make/common/modules/GensrcProperties.gmk
 index 4d4fc0460f062..fdec626878993 100644
 --- a/make/common/modules/GensrcProperties.gmk
@@ -348,7 +349,7 @@ index 8d45142ef4aaf..7219f0185f5b9 100644
        LDFLAGS_FILTER_OUT := $$($1_LDFLAGS_FILTER_OUT), \
        JDK_LIBS := $$($1_JDK_LIBS), \
 diff --git a/make/common/native/Link.gmk b/make/common/native/Link.gmk
-index 2307b315877e0..82a6f924f54e8 100644
+index 2307b315877e0..82a6f924f54e7 100644
 --- a/make/common/native/Link.gmk
 +++ b/make/common/native/Link.gmk
 @@ -185,7 +185,7 @@ define CreateDynamicLibraryOrExecutable
@@ -628,7 +629,7 @@ index d9a4547848f03..c4510b36acc2e 100644
 diff --git a/src/java.base/unix/classes/sun/net/PortConfig.java b/src/java.base/unix/classes/sun/net/PortConfig.java
 index e0130ac2acb80..8b4c9a12e3f01 100644
 --- a/src/java.base/unix/classes/sun/net/PortConfig.java
-+++ b/make/java.base/unix/classes/sun/net/PortConfig.java
++++ b/src/java.base/unix/classes/sun/net/PortConfig.java
 @@ -44,6 +44,7 @@ private PortConfig() {}
          int defaultUpper;
          int defaultLower;
@@ -638,7 +639,7 @@ index e0130ac2acb80..8b4c9a12e3f01 100644
                  defaultLower = 32768;
                  defaultUpper = 61000;
 diff --git a/src/java.base/unix/classes/sun/nio/fs/UnixConstants.java.template b/src/java.base/unix/classes/sun/nio/fs/UnixConstants.java.template
-index 7a9a22ac40db3..c95ce66f7e63e 100644
+index 7a9a22ac40db3..c95ce66f7e63b 100644
 --- a/src/java.base/unix/classes/sun/nio/fs/UnixConstants.java.template
 +++ b/src/java.base/unix/classes/sun/nio/fs/UnixConstants.java.template
 @@ -30,6 +30,9 @@
@@ -705,7 +706,7 @@ index 1cbc3665ebc42..4a3a70d2e0b9c 100644
          /* Convert the bare "646" used on Solaris to a proper IANA name */
          if (strcmp(p, "646") == 0)
 diff --git a/src/java.base/unix/native/libjava/jni_util_md.c b/src/java.base/unix/native/libjava/jni_util_md.c
-index 7195b3defdf9d..8d2a08476a8a3 100644
+index 7195b3defdf9d..8d2a08476a8a4 100644
 --- a/src/java.base/unix/native/libjava/jni_util_md.c
 +++ b/src/java.base/unix/native/libjava/jni_util_md.c
 @@ -31,7 +31,7 @@
@@ -822,7 +823,7 @@ index 9bc1b1f899a93..feca38f67b191 100644
 diff --git a/src/java.base/unix/native/libnet/net_util_md.h b/src/java.base/unix/native/libnet/net_util_md.h
 index 639cf00515fa0..44fe613fe5fbf 100644
 --- a/src/java.base/unix/native/libnet/net_util_md.h
-+++ b/make/java.base/unix/native/libnet/net_util_md.h
++++ b/src/java.base/unix/native/libnet/net_util_md.h
 @@ -26,6 +26,10 @@
  #ifndef NET_UTILS_MD_H
  #define NET_UTILS_MD_H
@@ -909,7 +910,7 @@ index d4c9a6c66a5b0..32b6d96a61d19 100644
 diff --git a/src/java.desktop/unix/native/libsplashscreen/splashscreen_sys.c b/src/java.desktop/unix/native/libsplashscreen/splashscreen_sys.c
 index e89d813fff460..a1e0777860e55 100644
 --- a/src/java.desktop/unix/native/libsplashscreen/splashscreen_sys.c
-+++ b/make/java.desktop/unix/native/libsplashscreen/splashscreen_sys.c
++++ b/src/java.desktop/unix/native/libsplashscreen/splashscreen_sys.c
 @@ -65,7 +65,11 @@ char* SplashConvertStringAlloc(const char* in, int* size) {
      }
      old_locale = setlocale(LC_ALL, "");
@@ -979,7 +980,7 @@ index a3f465ca05179..791c22b632ec3 100644
                          this::setExecutable);
                  }
 diff --git a/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java b/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
-index 51221df64eadd..39f840c0a57f2 100644
+index 51221df64eadd..39f840c0a57f1 100644
 --- a/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
 +++ b/src/jdk.net/share/classes/jdk/net/ExtendedSocketOptions.java
 @@ -402,6 +402,7 @@ public static PlatformSocketOptions newInstance(size_t cn) {
