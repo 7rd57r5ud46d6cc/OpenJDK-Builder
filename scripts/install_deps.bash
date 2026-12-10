@@ -35,23 +35,30 @@ make install
 find "${CURRENT_DIR}/freetype/build/lib" -name "libfreetype.so*" -exec cp -v {} "${DEPS_LIB_DIR}/" \;
 
 echo "Building libiconv..."
-cd "${CURRENT_DIR}"
-rm -rf "${CURRENT_DIR}/libiconv"
-git clone --depth 1 https://github.com/aaaapai/libiconv "${CURRENT_DIR}/libiconv"
-cd "${CURRENT_DIR}/libiconv"
+WORK_ROOT="$(pwd)"
+LIBICONV_SRC_DIR="${WORK_ROOT}/libiconv"
+GNULIB_SRC_DIR="${WORK_ROOT}/gnulib"
 
-export GNULIB_SRCDIR="${CURRENT_DIR}/gnulib"
-if [[ ! -d "${GNULIB_SRCDIR}" ]]; then
-    if [[ -x "./gitsub.sh" ]] && ./gitsub.sh pull; then
-        echo "Fetched gnulib via ./gitsub.sh pull"
-    else
-        echo "Cloning gnulib into ${GNULIB_SRCDIR}..."
-        rm -rf "${GNULIB_SRCDIR}"
-        git clone --depth 1 https://git.savannah.gnu.org/git/gnulib.git "${GNULIB_SRCDIR}"
-    fi
+rm -rf "${LIBICONV_SRC_DIR}"
+git clone --depth 1 https://github.com/aaaapai/libiconv "${LIBICONV_SRC_DIR}"
+
+# 确保 gnulib 目录真实存在且非空
+if [[ ! -d "${GNULIB_SRC_DIR}" ]] || [[ -z "$(ls -A "${GNULIB_SRC_DIR}" 2>/dev/null)" ]]; then
+    echo "Preparing gnulib at ${GNULIB_SRC_DIR}..."
+    rm -rf "${GNULIB_SRC_DIR}"
+    git clone --depth 1 https://git.savannah.gnu.org/git/gnulib.git "${GNULIB_SRC_DIR}"
 fi
 
+# 再次严格校验目录存在后再导出 GNULIB_SRCDIR
+if [[ ! -d "${GNULIB_SRC_DIR}" ]]; then
+    echo "ERROR: Failed to prepare GNULIB_SRCDIR at ${GNULIB_SRC_DIR}" >&2
+    exit 1
+fi
+export GNULIB_SRCDIR="${GNULIB_SRC_DIR}"
+
+cd "${LIBICONV_SRC_DIR}"
 bash ./autogen.sh
+
 mkdir -p ./build_tools
 cd ./build_tools
 gcc -o genaliases ../lib/genaliases.c
@@ -68,18 +75,19 @@ gcc -DUSE_ZOS -o genaliases_zos ../lib/genaliases2.c
 gcc -DUSE_EXTRA -o genaliases_extra ../lib/genaliases2.c
 gcc -o genflags ../lib/genflags.c
 gcc -o gentranslit ../lib/gentranslit.c
-cd "${CURRENT_DIR}/libiconv"
+
+cd "${LIBICONV_SRC_DIR}"
 
 iconv_cmake_build () {
-  mkdir -p "${CURRENT_DIR}/libiconv/${TARGET}/build"
-  cd "${CURRENT_DIR}/libiconv/${TARGET}/build"
+  mkdir -p "${LIBICONV_SRC_DIR}/${TARGET}/build"
+  cd "${LIBICONV_SRC_DIR}/${TARGET}/build"
 
   export CMAKE_C_COMPILER_LAUNCHER=ccache
   export CMAKE_CXX_COMPILER_LAUNCHER=ccache
 
   PrintConfigurationInfo
 
-  cmake "${CURRENT_DIR}/libiconv" \
+  cmake "${LIBICONV_SRC_DIR}" \
     -DANDROID_PLATFORM="${EFFECTIVE_ANDROID_API:-${ANDROID_API}}" \
     -DANDROID_ABI="arm64-v8a" \
     -DANDROID_TOOLCHAIN_NAME="${TARGET}" \
@@ -91,7 +99,7 @@ iconv_cmake_build () {
     -DThreads_FOUND=ON \
     -DCMAKE_THREAD_LIBS_INIT="-pthread" \
     -DCMAKE_USE_PTHREADS_INIT=ON \
-    -DCMAKE_INSTALL_PREFIX="${CURRENT_DIR}/libiconv/${TARGET}/install" \
+    -DCMAKE_INSTALL_PREFIX="${LIBICONV_SRC_DIR}/${TARGET}/install" \
     -DCMAKE_VERBOSE_MAKEFILE=ON \
     ${CFLAGS:+-DCMAKE_C_FLAGS="$CFLAGS"} \
     ${CPPFLAGS:+-DCMAKE_CXX_FLAGS="$CPPFLAGS"} \
@@ -103,5 +111,5 @@ iconv_cmake_build () {
 
 iconv_cmake_build
 
-cp -v "${CURRENT_DIR}/libiconv/${TARGET}/install/lib/libiconv.a" "${DEPS_LIB_DIR}/"
-cp -rv "${CURRENT_DIR}/libiconv/${TARGET}/install/include" "${DEPS_INCLUDE_DIR}/"
+cp -v "${LIBICONV_SRC_DIR}/${TARGET}/install/lib/libiconv.a" "${DEPS_LIB_DIR}/"
+cp -rv "${LIBICONV_SRC_DIR}/${TARGET}/install/include" "${DEPS_INCLUDE_DIR}/"
