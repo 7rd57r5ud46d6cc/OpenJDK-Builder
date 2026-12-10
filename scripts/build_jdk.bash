@@ -8,10 +8,11 @@ echo "📦 安装系统依赖..."
 sudo apt-get update -qq
 sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev unzip zip clang
 
-# ================= 1. 加载纯净环境 =================
+# ================= 1. 加载原作者的环境配置 =================
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
+# 强制交叉编译工具（这是安全的，不破坏源码）
 export CC="${thecc}"
 export CXX="${thecxx}"
 export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
@@ -22,44 +23,44 @@ export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
 export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
-# ================= 2. 克隆源码 =================
+# ================= 2. 克隆源码 (强制拉取原作者测试过的分支，比如 jdk-28+1) =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 克隆 JDK 28..."
-git clone -b jdk28 --depth 1 https://github.com/openjdk/jdk.git openjdk
+git clone -b jdk-28+1 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 3. 打补丁（主补丁 + 修复补丁） =================
+# ================= 3. 干干净净地打补丁 =================
 echo "🔧 应用主补丁 (android.diff)..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "${PATCH_FILE}" ]; then
-    sed -i -e 's/\r//' "${PATCH_FILE}"
-    git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
+    # 强行修复因手机复制导致的换行符问题
+    sed -i 's/\r//' "${PATCH_FILE}"
+    
+    # 如果主补丁打不上，立刻报错退出，绝不带着错误的源码去编译
+    if ! git apply --recount --whitespace=fix "${PATCH_FILE}"; then
+        echo "❌ 致命错误：主补丁打不上，请检查源码版本是否匹配。"
+        exit 1
+    fi
+    echo "✅ 主补丁应用成功。"
 fi
 
+# 应用附加的环境修复补丁
 echo "🔧 应用环境修复补丁 (fix-configure.diff)..."
 FIX_FILE="${CURRENT_DIR}/patches/28/fix-configure.diff"
 if [ -f "${FIX_FILE}" ]; then
-    git apply --recount --whitespace=fix "${FIX_FILE}" || true
+    sed -i 's/\r//' "${FIX_FILE}"
+    if ! git apply --recount --whitespace=fix "${FIX_FILE}"; then
+        echo "⚠️ 警告：环境修复补丁部分冲突，尝试强制打补丁。"
+        git apply --reject --whitespace=nowarn "${FIX_FILE}" || true
+    fi
 fi
 
-# 注入头文件欺骗（仅用于处理 noexcept 缺失）
-cat << 'EOC' > /tmp/android_fix.hpp
-#ifdef __ANDROID__
-#define _Nonnull
-#define _Nullable
-#define __nonnull(x)
-#define __nullable
-#define _Nullable_result
-#endif
-EOC
-sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
-sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
-# 清理 noexcept
+# 安全地清理 noexcept (原作者可能没处理 NDK 27 的严格检查)
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# ================= 4. 纯净的 Configure =================
-echo "⚙️ 开始 Configure (已移除所有多余依赖参数)..."
+# ================= 4. Configure (严格使用原版参数) =================
+echo "⚙️ 开始 Configure..."
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
