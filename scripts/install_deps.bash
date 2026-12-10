@@ -7,10 +7,8 @@ cd ${CURRENT_DIR}
 
 echo "Installing essential host build tools..."
 sudo apt-get update -qq
-# 显式安装 autoconf, automake, libtool
 sudo apt-get install -y -qq libffi-dev libfontconfig-dev libxrandr-dev libxtst-dev gettext autopoint libtool gperf clang unzip zip autoconf automake
 
-# 🔥 绝杀：强行把系统的 aclocal 和 automake 软链接为 1.17，骗过 libiconv 的检测
 sudo ln -sf /usr/bin/aclocal /usr/bin/aclocal-1.17 || true
 sudo ln -sf /usr/bin/automake /usr/bin/automake-1.17 || true
 sudo ln -sf /usr/bin/autoconf /usr/bin/autoconf-1.17 || true
@@ -20,7 +18,6 @@ git clone --depth 1 -b "$([ -n "${FREETYPE_VERSION}" ] && echo "VER-$(echo ${FRE
 cd ${CURRENT_DIR}/freetype
 
 bash ./autogen.sh
-# 去掉了 -mllvm -polly 参数，防止 Clang 版本兼容报错
 bash ./configure \
     --host=${TARGET} \
     --prefix=${CURRENT_DIR}/freetype/build \
@@ -42,7 +39,6 @@ echo "Building libiconv..."
 git clone --depth 1 https://github.com/aaaapai/libiconv libiconv
 cd ${CURRENT_DIR}/libiconv
 
-# 🔥 既然原版用 CMake，我们就不跑 autogen.sh 了，直接搞 CMake
 iconv_cmake_build () {
   mkdir -p ${CURRENT_DIR}/libiconv/${TARGET}/build
   cd ${CURRENT_DIR}/libiconv
@@ -50,7 +46,6 @@ iconv_cmake_build () {
   export CMAKE_C_COMPILER_LAUNCHER=ccache
   export CMAKE_CXX_COMPILER_LAUNCHER=ccache
 
-  # 清理掉外部的 CFLAGS 污染
   unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
   cmake ${CURRENT_DIR}/libiconv \
