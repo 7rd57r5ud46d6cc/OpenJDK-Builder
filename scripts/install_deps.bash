@@ -1,63 +1,90 @@
 #!/bin/bash
-set +e
-
+set -e
 chmod +x ./scripts/utils.bash
 source ./scripts/utils.bash
-cd ${CURRENT_DIR}
+cd "${CURRENT_DIR}"
 
-echo "Installing essential host build tools..."
-sudo apt-get update -qq
-sudo apt-get install -y -qq libffi-dev libfontconfig-dev libxrandr-dev libxtst-dev gettext autopoint libtool gperf clang unzip zip
-
-# 移除了 libcups2-dev, libasound2-dev 和 cups 的克隆，因为完全不需要
+echo "Installing host build tools..."
+sudo apt-get update
+sudo apt-get install --fix-missing libffi-dev libfontconfig-dev gettext autopoint libtool gperf
 
 echo "Building Freetype..."
-git clone --depth 1 -b "$([ -n "${FREETYPE_VERSION}" ] && echo "VER-$(echo ${FREETYPE_VERSION} | tr '.' '-')" || echo "master")" https://github.com/lwjgl-ci/freetype freetype
-cd ${CURRENT_DIR}/freetype
+rm -rf "${CURRENT_DIR}/freetype"
+git clone --depth 1 -b "$([ -n "${FREETYPE_VERSION}" ] && echo "VER-$(echo ${FREETYPE_VERSION} | tr '.' '-')" || echo "master")" https://github.com/lwjgl-ci/freetype "${CURRENT_DIR}/freetype"
+cd "${CURRENT_DIR}/freetype"
 
 bash ./autogen.sh
-# 去掉了 -mllvm -polly 参数，防止 Clang 版本兼容报错
 bash ./configure \
-    --host=${TARGET} \
-    --prefix=${CURRENT_DIR}/freetype/build \
+    --host="${TARGET}" \
+    --prefix="${CURRENT_DIR}/freetype/build" \
     --without-zlib \
-    --with-brotli=system \
+    --with-brotli=no \
     --with-bzip2=no \
     --with-png=no \
     --with-harfbuzz=no \
-    LD=${LD} \
-    CC=${CC} \
-    CXX=${CXX} || exit 1
+    CC="${CC}" \
+    CXX="${CXX}" \
+    LD="${LD}" \
+    AR="${AR}" \
+    RANLIB="${RANLIB}" \
+    STRIP="${STRIP}"
 
 PrintConfigurationInfo
-make -j6
+CFLAGS="-O3 -fno-rtti" CXXFLAGS="-O3 -fno-rtti" make -j6
 make install
-find ${CURRENT_DIR}/freetype -name "libfreetype.so*" -exec cp -v {} ${DEPS_LIB_DIR}/ \;
+find "${CURRENT_DIR}/freetype/build/lib" -name "libfreetype.so*" -exec cp -v {} "${DEPS_LIB_DIR}/" \;
 
 echo "Building libiconv..."
-git clone --depth 1 https://github.com/aaaapai/libiconv libiconv
-cd ${CURRENT_DIR}/libiconv
+cd "${CURRENT_DIR}"
+rm -rf "${CURRENT_DIR}/libiconv"
+git clone --depth 1 https://github.com/aaaapai/libiconv "${CURRENT_DIR}/libiconv"
+cd "${CURRENT_DIR}/libiconv"
 
-# 极简 libiconv 构建，去除繁琐的低版本兼容生成器
+bash ./autogen.sh
+mkdir -p ./build_tools
+cd ./build_tools
+gcc -o genaliases ../lib/genaliases.c
+gcc -DUSE_AIX_ALIASES -o genaliases_sysaix ../lib/genaliases.c
+gcc -DUSE_HPUX_ALIASES -o genaliases_syshpux ../lib/genaliases.c
+gcc -DUSE_OSF1_ALIASES -o genaliases_sysosf1 ../lib/genaliases.c
+gcc -DUSE_SOLARIS_ALIASES -o genaliases_syssolaris ../lib/genaliases.c
+gcc -DUSE_AIX -o genaliases_aix ../lib/genaliases2.c
+gcc -DUSE_AIX -DUSE_AIX_ALIASES -o genaliases_aix_sysaix ../lib/genaliases2.c
+gcc -DUSE_OSF1 -o genaliases_osf1 ../lib/genaliases2.c
+gcc -DUSE_OSF1 -DUSE_OSF1_ALIASES -o genaliases_osf1_sysosf1 ../lib/genaliases2.c
+gcc -DUSE_DOS -o genaliases_dos ../lib/genaliases2.c
+gcc -DUSE_ZOS -o genaliases_zos ../lib/genaliases2.c
+gcc -DUSE_EXTRA -o genaliases_extra ../lib/genaliases2.c
+gcc -o genflags ../lib/genflags.c
+gcc -o gentranslit ../lib/gentranslit.c
+cd "${CURRENT_DIR}/libiconv"
+
 iconv_cmake_build () {
-  mkdir -p ${CURRENT_DIR}/libiconv/${TARGET}/build
-  cd ${CURRENT_DIR}/libiconv
+  mkdir -p "${CURRENT_DIR}/libiconv/${TARGET}/build"
+  cd "${CURRENT_DIR}/libiconv/${TARGET}/build"
 
   export CMAKE_C_COMPILER_LAUNCHER=ccache
   export CMAKE_CXX_COMPILER_LAUNCHER=ccache
 
-  cmake ${CURRENT_DIR}/libiconv \
-    -DANDROID_PLATFORM=${ANDROID_API} \
-    -DANDROID_ABI=${NDK_ARCH_MAP[${TARGET_ARCH}]} \
-    -DANDROID_TOOLCHAIN_NAME=${TARGET} \
+  PrintConfigurationInfo
+
+  cmake "${CURRENT_DIR}/libiconv" \
+    -DANDROID_PLATFORM="${EFFECTIVE_ANDROID_API:-${ANDROID_API}}" \
+    -DANDROID_ABI="arm64-v8a" \
+    -DANDROID_TOOLCHAIN_NAME="${TARGET}" \
     -DANDROID_TOOLCHAIN=clang \
     -DCMAKE_ANDROID_STL_TYPE=c++_static \
     -DCMAKE_SYSTEM_NAME=Android \
-    -DCMAKE_TOOLCHAIN_FILE=${NDK_PATH}/build/cmake/android.toolchain.cmake \
-    -DCMAKE_INSTALL_PREFIX=${CURRENT_DIR}/libiconv/${TARGET}/install \
+    -DCMAKE_MAKE_PROGRAM="${NDK_PATH}/prebuilt/linux-x86_64/bin/make" \
+    -DCMAKE_TOOLCHAIN_FILE="${NDK_PATH}/build/cmake/android.toolchain.cmake" \
+    -DThreads_FOUND=ON \
+    -DCMAKE_THREAD_LIBS_INIT="-pthread" \
+    -DCMAKE_USE_PTHREADS_INIT=ON \
+    -DCMAKE_INSTALL_PREFIX="${CURRENT_DIR}/libiconv/${TARGET}/install" \
     -DCMAKE_VERBOSE_MAKEFILE=ON \
-    -DCMAKE_C_FLAGS="-O3" \
-    -DCMAKE_CXX_FLAGS="-O3"
+    ${CFLAGS:+-DCMAKE_C_FLAGS="$CFLAGS"} \
+    ${CPPFLAGS:+-DCMAKE_CXX_FLAGS="$CPPFLAGS"} \
+    ${LDFLAGS:+-DCMAKE_EXE_LINKER_FLAGS="$LDFLAGS" -DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS"}
 
   cmake --build . --config Release --parallel 6
   cmake --install . --config Release
@@ -65,5 +92,5 @@ iconv_cmake_build () {
 
 iconv_cmake_build
 
-cp -v ${CURRENT_DIR}/libiconv/${TARGET}/install/lib/libiconv.a ${DEPS_LIB_DIR}
-cp -rv ${CURRENT_DIR}/libiconv/${TARGET}/install/include ${DEPS_INCLUDE_DIR}
+cp -v "${CURRENT_DIR}/libiconv/${TARGET}/install/lib/libiconv.a" "${DEPS_LIB_DIR}/"
+cp -rv "${CURRENT_DIR}/libiconv/${TARGET}/install/include" "${DEPS_INCLUDE_DIR}/"
