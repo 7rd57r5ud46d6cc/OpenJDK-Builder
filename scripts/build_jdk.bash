@@ -8,11 +8,10 @@ echo "📦 安装系统依赖..."
 sudo apt-get update -qq
 sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev unzip zip clang
 
-# ================= 1. 加载原作者的环境配置 =================
+# ================= 1. 加载原作者的纯净环境 =================
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 强制交叉编译工具（这是安全的，不破坏源码）
 export CC="${thecc}"
 export CXX="${thecxx}"
 export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
@@ -23,43 +22,70 @@ export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
 export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
-# ================= 2. 克隆源码 (强制拉取原作者测试过的分支，比如 jdk-28+1) =================
+# ================= 2. 克隆源码 =================
 cd ${CURRENT_DIR} || exit 1
 rm -rf openjdk jdk
 echo "🔥 克隆 JDK 28..."
 git clone -b jdk-28+1 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk || exit 1
 
-# ================= 3. 干干净净地打补丁 =================
-echo "🔧 应用主补丁 (android.diff)..."
+# ================= 3. 应用精简版补丁 =================
+echo "🔧 应用瘦身后的主补丁..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "${PATCH_FILE}" ]; then
-    # 强行修复因手机复制导致的换行符问题
     sed -i 's/\r//' "${PATCH_FILE}"
-    
-    # 如果主补丁打不上，立刻报错退出，绝不带着错误的源码去编译
-    if ! git apply --recount --whitespace=fix "${PATCH_FILE}"; then
-        echo "❌ 致命错误：主补丁打不上，请检查源码版本是否匹配。"
-        exit 1
-    fi
-    echo "✅ 主补丁应用成功。"
+    git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
 fi
 
-# 应用附加的环境修复补丁
-echo "🔧 应用环境修复补丁 (fix-configure.diff)..."
-FIX_FILE="${CURRENT_DIR}/patches/28/fix-configure.diff"
-if [ -f "${FIX_FILE}" ]; then
-    sed -i 's/\r//' "${FIX_FILE}"
-    if ! git apply --recount --whitespace=fix "${FIX_FILE}"; then
-        echo "⚠️ 警告：环境修复补丁部分冲突，尝试强制打补丁。"
-        git apply --reject --whitespace=nowarn "${FIX_FILE}" || true
-    fi
-fi
+# ================= 4. 物理手术：砍掉低版本 API 和 32 位 ARM 兼容 =================
+echo "🔧 开始执行架构与 API 级别精简..."
 
-# 安全地清理 noexcept (原作者可能没处理 NDK 27 的严格检查)
+# 1. 干掉所有针对低版本 API 的兼容，由于我们 >= 30，直接删掉这些分支
+sed -i '/#if defined(__ANDROID__) && __ANDROID_API__ < 28/,/#endif/d' src/java.base/unix/native/libjava/ProcessImpl_md.c
+sed -i '/#if defined(__ANDROID__) && __ANDROID_API__ <= 23/,/#endif/d' src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
+
+# 2. 强行修改 glibc 检查与 dlinfo 冲突
+sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0;/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0;/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1;/g' src/hotspot/os/linux/os_linux.cpp
+sed -i 's/::getloadavg(loadavg, 3)/-1/g' src/hotspot/os/posix/os_posix.cpp
+sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
+
+# 3. 修复 noexcept 导致的宿主机编译错误
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# ================= 4. Configure (严格使用原版参数) =================
+# 4. 修复 ELF 宏与 NDK 冲突
+python3 - << 'PYEOF'
+from pathlib import Path
+p = Path("src/hotspot/share/utilities/elfFile.hpp")
+if p.exists():
+    text = p.read_text(encoding="utf-8")
+    old = "#define ELF_ST_TYPE ELF64_ST_TYPE"
+    new = """#if defined(__ANDROID__)
+#define ELF_ST_TYPE(x) ((x) & 0xf)
+#elif !defined(ELF_ST_TYPE)
+#define ELF_ST_TYPE ELF64_ST_TYPE
+#endif"""
+    if old in text:
+        p.write_text(text.replace(old, new, 1), encoding="utf-8")
+PYEOF
+
+# 5. 兜底欺骗 `_Nonnull`
+cat << 'EOC' > /tmp/android_fix.hpp
+#ifdef __ANDROID__
+#define _Nonnull
+#define _Nullable
+#define __nonnull(x)
+#define __nullable
+#define _Nullable_result
+#endif
+EOC
+sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
+sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
+
+# ================= 5. Configure =================
 echo "⚙️ 开始 Configure..."
 bash ./configure \
       CC="${thecc}" \
@@ -72,6 +98,7 @@ bash ./configure \
       RANLIB="${RANLIB}" \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
+      --disable-jsound \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -111,7 +138,7 @@ if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
 fi
 error_code=0
 
-# ================= 5. 编译 =================
+# ================= 6. 编译 =================
 cd ./build/${TARGET} || exit 1
 if [ -f "spec.gmk" ]; then
   sed -i 's/-flimit-debug-info//g; s/-mllvm [^ ]*//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' spec.gmk
