@@ -1,14 +1,10 @@
 #!/bin/bash
-set +e
+set +e # 宽容模式，即使有报错也继续（但打补丁我们单独判断）
 
 cd $(dirname "$0")/..
 CURRENT_DIR=$(pwd)
 
-echo "📦 安装系统依赖..."
-sudo apt-get update -qq
-sudo apt-get install -y -qq libfontconfig1-dev libfreetype-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev unzip zip clang
-
-# ================= 1. 加载原作者的纯净环境 =================
+# ================= 1. 加载原作者环境 =================
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
@@ -22,41 +18,46 @@ export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
 export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
-# ================= 2. 克隆源码 =================
-cd ${CURRENT_DIR} || exit 1
+# ================= 2. 克隆纯净源码 =================
+cd ${CURRENT_DIR}
 rm -rf openjdk jdk
-echo "🔥 克隆 JDK 28..."
+echo "🔥 克隆 JDK 28 (jdk-28+1)..."
 git clone -b jdk-28+1 --depth 1 https://github.com/openjdk/jdk.git openjdk
-cd ${CURRENT_DIR}/openjdk || exit 1
+cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 应用精简版补丁 =================
-echo "🔧 应用瘦身后的主补丁..."
+# ================= 3. 宽容应用原版补丁 =================
+echo "🔧 开始应用原作者留下的 android.diff..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
-if [ -f "${PATCH_FILE}" ]; then
-    sed -i 's/\r//' "${PATCH_FILE}"
-    git apply --recount --whitespace=fix "${PATCH_FILE}" || git apply --reject --whitespace=nowarn "${PATCH_FILE}" || true
+
+if [ ! -f "$PATCH_FILE" ]; then
+    echo "❌ 错误：找不到补丁文件 $PATCH_FILE"
+    exit 1
 fi
 
-# ================= 4. 物理手术：砍掉低版本 API 和 32 位 ARM 兼容 =================
-echo "🔧 开始执行架构与 API 级别精简..."
+# 修复手机端可能产生的 \r 换行符
+sed -i 's/\r//' "$PATCH_FILE"
 
-# 1. 干掉所有针对低版本 API 的兼容，由于我们 >= 30，直接删掉这些分支
-sed -i '/#if defined(__ANDROID__) && __ANDROID_API__ < 28/,/#endif/d' src/java.base/unix/native/libjava/ProcessImpl_md.c
-sed -i '/#if defined(__ANDROID__) && __ANDROID_API__ <= 23/,/#endif/d' src/java.base/unix/native/libnio/fs/UnixNativeDispatcher.c
+# 🔥 核心改变：使用 patch 命令 + -F3 模糊匹配，替代死板的 git apply
+# -F3 允许行号偏移匹配；--no-backup-if-mismatch 防止生成烦人的 .orig 文件
+echo "应用补丁中..."
+patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"
 
-# 2. 强行修改 glibc 检查与 dlinfo 冲突
-sed -i 's/size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);/size_t n = 0;/g' src/hotspot/os/linux/os_linux.cpp
-sed -i 's/confstr(_CS_GNU_LIBC_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
-sed -i 's/n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);/n = 0;/g' src/hotspot/os/linux/os_linux.cpp
-sed -i 's/confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);/\/\/ removed/g' src/hotspot/os/linux/os_linux.cpp
-sed -i 's/int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);/int res_dli = -1;/g' src/hotspot/os/linux/os_linux.cpp
-sed -i 's/::getloadavg(loadavg, 3)/-1/g' src/hotspot/os/posix/os_posix.cpp
-sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
+# 检查是否生成了 .rej 文件（说明有部分没打上，但不影响大局）
+REJ_COUNT=$(find . -name "*.rej" | wc -l)
+if [ "$REJ_COUNT" -gt 0 ]; then
+    echo "⚠️ 警告：有 $REJ_COUNT 个文件产生了 .rej 拒绝片段。"
+    find . -name "*.rej"
+    echo "将继续执行编译，这些片段可能影响部分非核心功能。"
+else
+    echo "✅ 完美！补丁 100% 应用成功，无任何拒绝。"
+fi
 
-# 3. 修复 noexcept 导致的宿主机编译错误
+# ================= 4. 强制清理 NDK 30 的语法报错 (补丁外的兜底) =================
+echo "🔧 清理 NDK 30 严格检查导致的异常..."
+# 解决 noexcept 报错
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# 4. 修复 ELF 宏与 NDK 冲突
+# 解决 ELF_ST_TYPE 宏冲突
 python3 - << 'PYEOF'
 from pathlib import Path
 p = Path("src/hotspot/share/utilities/elfFile.hpp")
@@ -72,7 +73,7 @@ if p.exists():
         p.write_text(text.replace(old, new, 1), encoding="utf-8")
 PYEOF
 
-# 5. 兜底欺骗 `_Nonnull`
+# 解决 _Nonnull 报错
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #define _Nonnull
@@ -98,7 +99,6 @@ bash ./configure \
       RANLIB="${RANLIB}" \
       BUILD_CC="clang" \
       BUILD_CXX="clang++" \
-      --disable-jsound \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -139,7 +139,7 @@ fi
 error_code=0
 
 # ================= 6. 编译 =================
-cd ./build/${TARGET} || exit 1
+cd ./build/${TARGET}
 if [ -f "spec.gmk" ]; then
   sed -i 's/-flimit-debug-info//g; s/-mllvm [^ ]*//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' spec.gmk
 fi
