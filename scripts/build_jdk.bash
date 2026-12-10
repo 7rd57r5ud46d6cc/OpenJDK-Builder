@@ -1,5 +1,5 @@
 #!/bin/bash
-set +e # 宽容模式，即使有报错也继续（但打补丁我们单独判断）
+set +e
 
 cd $(dirname "$0")/..
 CURRENT_DIR=$(pwd)
@@ -29,35 +29,31 @@ cd ${CURRENT_DIR}/openjdk
 echo "🔧 开始应用原作者留下的 android.diff..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 
-if [ ! -f "$PATCH_FILE" ]; then
-    echo "❌ 错误：找不到补丁文件 $PATCH_FILE"
+if [ -f "$PATCH_FILE" ]; then
+    sed -i 's/\r//' "$PATCH_FILE"
+    # 宽容模式打补丁
+    patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"
+    
+    # 统计打了多少个拒绝片段
+    REJ_COUNT=$(find . -name "*.rej" | wc -l)
+    echo "⚠️ 补丁应用完毕，产生了 $REJ_COUNT 个 .rej 拒绝片段。"
+else
+    echo "❌ 严重错误：找不到补丁文件 $PATCH_FILE"
     exit 1
 fi
 
-# 修复手机端可能产生的 \r 换行符
-sed -i 's/\r//' "$PATCH_FILE"
+# ================= 4. 精准手术：只解决 ALSA 和 CUPS 的漏网之鱼 =================
+# 因为补丁在 libraries.m4 上失败了，导致 ALSA 检查没关掉。我们在这里补齐。
+echo "🔧 精准关闭 ALSA/CUPS 检查..."
+sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
+sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
 
-# 🔥 核心改变：使用 patch 命令 + -F3 模糊匹配，替代死板的 git apply
-# -F3 允许行号偏移匹配；--no-backup-if-mismatch 防止生成烦人的 .orig 文件
-echo "应用补丁中..."
-patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"
-
-# 检查是否生成了 .rej 文件（说明有部分没打上，但不影响大局）
-REJ_COUNT=$(find . -name "*.rej" | wc -l)
-if [ "$REJ_COUNT" -gt 0 ]; then
-    echo "⚠️ 警告：有 $REJ_COUNT 个文件产生了 .rej 拒绝片段。"
-    find . -name "*.rej"
-    echo "将继续执行编译，这些片段可能影响部分非核心功能。"
-else
-    echo "✅ 完美！补丁 100% 应用成功，无任何拒绝。"
-fi
-
-# ================= 4. 强制清理 NDK 30 的语法报错 (补丁外的兜底) =================
-echo "🔧 清理 NDK 30 严格检查导致的异常..."
-# 解决 noexcept 报错
+# ================= 5. 兜底修复 NDK 30 的严格语法 =================
+echo "🔧 兜底修复 NDK 严格语法..."
+# 修复 noexcept 宏冲突
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# 解决 ELF_ST_TYPE 宏冲突
+# 修复 ELF 宏冲突
 python3 - << 'PYEOF'
 from pathlib import Path
 p = Path("src/hotspot/share/utilities/elfFile.hpp")
@@ -73,7 +69,7 @@ if p.exists():
         p.write_text(text.replace(old, new, 1), encoding="utf-8")
 PYEOF
 
-# 解决 _Nonnull 报错
+# 注入 `_Nonnull` 欺骗
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #define _Nonnull
@@ -86,7 +82,7 @@ EOC
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-# ================= 5. Configure =================
+# ================= 6. Configure (移除了未知的 --disable-jsound) =================
 echo "⚙️ 开始 Configure..."
 bash ./configure \
       CC="${thecc}" \
@@ -138,7 +134,7 @@ if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
 fi
 error_code=0
 
-# ================= 6. 编译 =================
+# ================= 7. 编译 =================
 cd ./build/${TARGET}
 if [ -f "spec.gmk" ]; then
   sed -i 's/-flimit-debug-info//g; s/-mllvm [^ ]*//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' spec.gmk
