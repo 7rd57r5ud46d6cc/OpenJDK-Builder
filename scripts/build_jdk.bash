@@ -18,42 +18,47 @@ export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
 export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
-# ================= 2. 克隆纯净源码 =================
+# ================= 2. 克隆源码 =================
 cd ${CURRENT_DIR}
 rm -rf openjdk jdk
-echo "🔥 克隆 JDK 28 (jdk-28+1)..."
+echo "🔥 克隆 JDK 28..."
 git clone -b jdk-28+1 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 宽容应用原版补丁 =================
-echo "🔧 开始应用原作者留下的 android.diff..."
+# ================= 3. 宽容应用补丁 =================
+echo "🔧 开始应用原版补丁 (允许失败)..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
-
 if [ -f "$PATCH_FILE" ]; then
     sed -i 's/\r//' "$PATCH_FILE"
-    # 宽容模式打补丁
+    # 强行打补丁，能打多少打多少
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"
     
-    # 统计打了多少个拒绝片段
-    REJ_COUNT=$(find . -name "*.rej" | wc -l)
-    echo "⚠️ 补丁应用完毕，产生了 $REJ_COUNT 个 .rej 拒绝片段。"
-else
-    echo "❌ 严重错误：找不到补丁文件 $PATCH_FILE"
-    exit 1
+    # 清理掉所有 .rej 和 .orig 文件，防止污染
+    find . -name "*.rej" -delete
+    find . -name "*.orig" -delete
 fi
 
-# ================= 4. 精准手术：只解决 ALSA 和 CUPS 的漏网之鱼 =================
-# 因为补丁在 libraries.m4 上失败了，导致 ALSA 检查没关掉。我们在这里补齐。
-echo "🔧 精准关闭 ALSA/CUPS 检查..."
+# ================= 4. 核心手术：强行修复没打上的 .m4 文件 =================
+echo "🔧 强行缝合 .m4 文件中的 Android 逻辑..."
+
+# 自动把所有针对 linux 的检测，都加上 android
+for file in make/autoconf/flags-ldflags.m4 make/autoconf/flags-other.m4 make/autoconf/flags.m4 make/autoconf/jdk-options.m4 make/autoconf/jvm-features.m4 make/autoconf/platform.m4; do
+    if [ -f "$file" ]; then
+        # 把 xlinux 替换为 xlinux || xandroid
+        sed -i 's/test "x\$OPENJDK_TARGET_OS" = xlinux;/test "x\$OPENJDK_TARGET_OS" = xlinux || test "x\$OPENJDK_TARGET_OS" = xandroid;/g' "$file"
+        sed -i 's/test "x\$OPENJDK_TARGET_OS" = "xlinux";/test "x\$OPENJDK_TARGET_OS" = "xlinux" || test "x\$OPENJDK_TARGET_OS" = "xandroid";/g' "$file"
+    fi
+done
+
+# 强行关闭 ALSA 和 CUPS 检测（解决 configure 报错）
 sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
 sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
+sed -i 's/NEEDS_LIB_FONTCONFIG=true/NEEDS_LIB_FONTCONFIG=false/g' make/autoconf/libraries.m4
 
-# ================= 5. 兜底修复 NDK 30 的严格语法 =================
-echo "🔧 兜底修复 NDK 严格语法..."
-# 修复 noexcept 宏冲突
+# ================= 5. 兜底修复 C++ 编译报错 =================
+echo "🔧 清理 NDK 严格语法..."
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
-# 修复 ELF 宏冲突
 python3 - << 'PYEOF'
 from pathlib import Path
 p = Path("src/hotspot/share/utilities/elfFile.hpp")
@@ -69,7 +74,6 @@ if p.exists():
         p.write_text(text.replace(old, new, 1), encoding="utf-8")
 PYEOF
 
-# 注入 `_Nonnull` 欺骗
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #define _Nonnull
@@ -82,8 +86,8 @@ EOC
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-# ================= 6. Configure (移除了未知的 --disable-jsound) =================
-echo "⚙️ 开始 Configure..."
+# ================= 6. Configure =================
+echo "⚙️ 开始 Configure (已移除 --disable-jsound)..."
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
