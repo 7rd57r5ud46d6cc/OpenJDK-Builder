@@ -40,6 +40,17 @@ rm -rf "${CURRENT_DIR}/libiconv"
 git clone --depth 1 https://github.com/aaaapai/libiconv "${CURRENT_DIR}/libiconv"
 cd "${CURRENT_DIR}/libiconv"
 
+export GNULIB_SRCDIR="${CURRENT_DIR}/gnulib"
+if [[ ! -d "${GNULIB_SRCDIR}" ]]; then
+    if [[ -x "./gitsub.sh" ]] && ./gitsub.sh pull; then
+        echo "Fetched gnulib via ./gitsub.sh pull"
+    else
+        echo "Cloning gnulib into ${GNULIB_SRCDIR}..."
+        rm -rf "${GNULIB_SRCDIR}"
+        git clone --depth 1 https://git.savannah.gnu.org/git/gnulib.git "${GNULIB_SRCDIR}"
+    fi
+fi
+
 bash ./autogen.sh
 mkdir -p ./build_tools
 cd ./build_tools
