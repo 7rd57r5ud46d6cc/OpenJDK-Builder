@@ -4,16 +4,16 @@ set +e
 cd $(dirname "$0")/..
 CURRENT_DIR=$(pwd)
 
-# ================= 1. 清理环境 & 加载原作者配置 =================
+# ================= 1. 彻底清洗环境 & 加载原作者配置 =================
 unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 强制指定宿主机 clang
-export BUILD_CC="clang"
-export BUILD_CXX="clang++"
+# 🔥 核心修复 1：强制指定宿主机绝对路径的 clang，防止被 PATH 里的 NDK clang 覆盖！
+export BUILD_CC="/usr/bin/clang"
+export BUILD_CXX="/usr/bin/clang++"
 
-# 🔥 核心修复：利用 Bash 的 := 语法，当变量为空时自动赋默认值
+# 变量兜底
 : "${CC:=${NDK_TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang}"
 : "${CXX:=${NDK_TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang++}"
 : "${OBJCOPY:=${NDK_TOOLCHAIN}/bin/llvm-objcopy}"
@@ -23,20 +23,11 @@ export BUILD_CXX="clang++"
 : "${STRIP:=${NDK_TOOLCHAIN}/bin/llvm-strip}"
 : "${AR:=${NDK_TOOLCHAIN}/bin/llvm-ar}"
 
-echo "🔍 工具链路径验证:"
-echo "   OBJCOPY: $OBJCOPY"
-echo "   NM: $NM"
-
 # ================= 2. 克隆纯净源码 =================
 cd ${CURRENT_DIR}
 rm -rf openjdk jdk
 echo "🔥 克隆 JDK 28 (jdk-28+6)..."
 git clone -b jdk-28+6 --depth 1 https://github.com/openjdk/jdk.git openjdk
-
-if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
-    echo "❌ 致命错误：克隆源码失败"
-    exit 1
-fi
 cd ${CURRENT_DIR}/openjdk
 
 # ================= 3. 应用原版补丁 =================
@@ -50,82 +41,38 @@ else
     exit 1
 fi
 
-# ================= 4. 精准 Python 手术：添加 __ANDROID__ 保护宏 =================
-echo "🔧 开始执行 Python 外科手术..."
+# ================= 4. 终极物理轰炸 glibc 与 dlinfo =================
+echo "🔧 执行终极物理轰炸：清剿所有 glibc 残留..."
+
+# 4.1 直接物理删除 #error 报错行
+sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
+
+# 4.2 将 confstr 相关的替换用 #ifdef 包裹，或者直接删掉
 python3 - << 'PYEOF'
 from pathlib import Path
 
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
-    text = text.replace(
-        'size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);',
-        '#ifdef __ANDROID__\n    size_t n = 0;\n#else\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#endif'
-    )
-    text = text.replace(
-        'n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);',
-        '#ifdef __ANDROID__\n    n = 0;\n#else\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#endif'
-    )
-    text = text.replace(
-        'int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);',
-        '#ifdef __ANDROID__\n    int res_dli = -1;\n#else\n    int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);\n#endif'
-    )
+    # 极端替换：直接把所有 confstr 相关的行全注释掉
+    text = text.replace('size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);', '#ifndef __ANDROID__\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#else\n    size_t n = 0;\n#endif')
+    text = text.replace('confstr(_CS_GNU_LIBC_VERSION, str, n);', '#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBC_VERSION, str, n);\n#endif')
+    text = text.replace('n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);', '#ifndef __ANDROID__\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#else\n    n = 0;\n#endif')
+    text = text.replace('confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);', '#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);\n#endif')
+    # dlinfo 也彻底防住
+    text = text.replace('int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);', '#ifndef __ANDROID__\n    int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);\n#else\n    int res_dli = -1;\n#endif')
     p.write_text(text, encoding="utf-8")
 
 p2 = Path("src/hotspot/os/posix/os_posix.cpp")
 if p2.exists():
     text2 = p2.read_text(encoding="utf-8")
-    text2 = text2.replace(
-        'return ::getloadavg(loadavg, nelem);',
-        '#ifdef __ANDROID__\n    return -1;\n#else\n    return ::getloadavg(loadavg, nelem);\n#endif'
-    )
+    text2 = text2.replace('return ::getloadavg(loadavg, nelem);', '#ifndef __ANDROID__\n    return ::getloadavg(loadavg, nelem);\n#else\n    return -1;\n#endif')
     p2.write_text(text2, encoding="utf-8")
-
-p3 = Path("make/autoconf/flags-ldflags.m4")
-if p3.exists():
-    text3 = p3.read_text(encoding="utf-8")
-    text3 = text3.replace('if test "x$OPENJDK_TARGET_OS" = xmacosx; then', 'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then', 1)
-    p3.write_text(text3, encoding="utf-8")
-
-p4 = Path("make/autoconf/flags.m4")
-if p4.exists():
-    text4 = p4.read_text(encoding="utf-8")
-    text4 = text4.replace('elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then', 1)
-    p4.write_text(text4, encoding="utf-8")
-
-p5 = Path("make/autoconf/jdk-options.m4")
-if p5.exists():
-    text5 = p5.read_text(encoding="utf-8")
-    text5 = text5.replace('elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then', 1)
-    p5.write_text(text5, encoding="utf-8")
-
-p6 = Path("make/autoconf/libraries.m4")
-if p6.exists():
-    text6 = p6.read_text(encoding="utf-8")
-    text6 = text6.replace('NEEDS_LIB_ALSA=true', 'NEEDS_LIB_ALSA=false')
-    text6 = text6.replace('NEEDS_LIB_CUPS=true', 'NEEDS_LIB_CUPS=false')
-    text6 = text6.replace('NEEDS_LIB_FONTCONFIG=true', 'NEEDS_LIB_FONTCONFIG=false')
-    p6.write_text(text6, encoding="utf-8")
 PYEOF
 
 # ================= 5. 兜底修复 NDK 严格语法 =================
 echo "🔧 兜底修复 NDK 严格语法..."
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
-
-python3 - << 'PYEOF'
-from pathlib import Path
-p = Path("src/hotspot/share/utilities/elfFile.hpp")
-if p.exists():
-    text = p.read_text(encoding="utf-8")
-    old = "#define ELF_ST_TYPE ELF64_ST_TYPE"
-    new = """#if defined(__ANDROID__)
-#define ELF_ST_TYPE(x) ((x) & 0xf)
-#elif !defined(ELF_ST_TYPE)
-#define ELF_ST_TYPE ELF64_ST_TYPE
-#endif"""
-    if old in text:
-        p.write_text(text.replace(old, new, 1), encoding="utf-8")
-PYEOF
 
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
@@ -142,11 +89,6 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 # ================= 6. Configure =================
 echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
-
-# 检查关键依赖目录是否存在
-if [ ! -d "$FREETYPE_DIR" ]; then
-    echo "⚠️ 警告: 找不到 Freetype 编译目录 $FREETYPE_DIR"
-fi
 
 bash ./configure \
       BUILD_CC="${BUILD_CC}" \
