@@ -9,13 +9,23 @@ unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
-# 强制指定宿主机 clang (Ubuntu runner 一定有)
-export BUILD_CC="/usr/bin/clang"
-export BUILD_CXX="/usr/bin/clang++"
-if [ ! -f "$BUILD_CC" ]; then
-    BUILD_CC="clang"
-    BUILD_CXX="clang++"
-fi
+# 强制指定宿主机 clang
+export BUILD_CC="clang"
+export BUILD_CXX="clang++"
+
+# 🔥 核心修复：利用 Bash 的 := 语法，当变量为空时自动赋默认值
+: "${CC:=${NDK_TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang}"
+: "${CXX:=${NDK_TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang++}"
+: "${OBJCOPY:=${NDK_TOOLCHAIN}/bin/llvm-objcopy}"
+: "${NM:=${NDK_TOOLCHAIN}/bin/llvm-nm}"
+: "${OBJDUMP:=${NDK_TOOLCHAIN}/bin/llvm-objdump}"
+: "${RANLIB:=${NDK_TOOLCHAIN}/bin/llvm-ranlib}"
+: "${STRIP:=${NDK_TOOLCHAIN}/bin/llvm-strip}"
+: "${AR:=${NDK_TOOLCHAIN}/bin/llvm-ar}"
+
+echo "🔍 工具链路径验证:"
+echo "   OBJCOPY: $OBJCOPY"
+echo "   NM: $NM"
 
 # ================= 2. 克隆纯净源码 =================
 cd ${CURRENT_DIR}
@@ -29,7 +39,7 @@ if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
 fi
 cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 应用原版补丁 (允许打不上，但后面会补) =================
+# ================= 3. 应用原版补丁 =================
 echo "🔧 应用原版补丁..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "$PATCH_FILE" ]; then
@@ -45,7 +55,6 @@ echo "🔧 开始执行 Python 外科手术..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
-# 修复 os_linux.cpp
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
@@ -63,7 +72,6 @@ if p.exists():
     )
     p.write_text(text, encoding="utf-8")
 
-# 修复 os_posix.cpp
 p2 = Path("src/hotspot/os/posix/os_posix.cpp")
 if p2.exists():
     text2 = p2.read_text(encoding="utf-8")
@@ -73,7 +81,6 @@ if p2.exists():
     )
     p2.write_text(text2, encoding="utf-8")
 
-# 精准替换 m4 文件
 p3 = Path("make/autoconf/flags-ldflags.m4")
 if p3.exists():
     text3 = p3.read_text(encoding="utf-8")
@@ -132,15 +139,20 @@ EOC
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-# ================= 6. Configure (彻底分离宿主机与目标机) =================
+# ================= 6. Configure =================
 echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
+
+# 检查关键依赖目录是否存在
+if [ ! -d "$FREETYPE_DIR" ]; then
+    echo "⚠️ 警告: 找不到 Freetype 编译目录 $FREETYPE_DIR"
+fi
 
 bash ./configure \
       BUILD_CC="${BUILD_CC}" \
       BUILD_CXX="${BUILD_CXX}" \
-      CC="${thecc}" \
-      CXX="${thecxx}" \
+      CC="${CC}" \
+      CXX="${CXX}" \
       AR="${AR}" \
       STRIP="${STRIP}" \
       NM="${NM}" \
@@ -197,8 +209,8 @@ env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
 BUILD_CC="${BUILD_CC}" \
 BUILD_CXX="${BUILD_CXX}" \
-CC="${thecc}" \
-CXX="${thecxx}" \
+CC="${CC}" \
+CXX="${CXX}" \
 AR="${AR}" \
 STRIP="${STRIP}" \
 NM="${NM}" \
