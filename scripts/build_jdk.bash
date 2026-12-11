@@ -18,11 +18,10 @@ export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
 export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
-# ================= 2. 克隆纯净源码 (使用 GA 正式版) =================
+# ================= 2. 克隆纯净源码 =================
 cd ${CURRENT_DIR}
 rm -rf openjdk jdk
-echo "🔥 克隆 JDK 28 (jdk-28+ga)..."
-# 🔥 核心修复：使用正式版标签
+echo "🔥 克隆 JDK 28 (jdk-28+6)..."
 git clone -b jdk-28+6 --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
@@ -31,7 +30,7 @@ if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
 fi
 cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 应用补丁 =================
+# ================= 3. 应用原版补丁 =================
 echo "🔧 应用原版补丁..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "$PATCH_FILE" ]; then
@@ -42,14 +41,26 @@ else
     exit 1
 fi
 
-# ================= 4. 补齐 .rej 里的关键宏定义 =================
-echo "🔧 正在通过 sed 手动合入 .rej 的底层逻辑..."
+# ================= 4. 针对 .rej 的缺漏进行物理手术合入 =================
+echo "🔧 正在手动合入 .rej 里缺失的底层配置逻辑..."
+
+# 4.1 flags-ldflags.m4: 避开 --hash-style=gnu
 sed -i 's/if test "x$OPENJDK_TARGET_OS" = xmacosx; then/if test "x$OPENJDK_TARGET_OS" = xmacosx \&\& test "x$OPENJDK_TARGET_OS" != xandroid; then/' make/autoconf/flags-ldflags.m4
+
+# 4.2 flags.m4: 允许 Android 走 sysroot 逻辑
 sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/flags.m4
+
+# 4.3 jdk-options.m4: 允许 Android
 sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/jdk-options.m4
+
+# 4.4 jvm-features.m4: 跳过 sys/sdt.h 检查
 sed -i 's/test "x$OPENJDK_TARGET_OS" = xlinux/test "x$OPENJDK_TARGET_OS" = xlinux \&\& test "x$OPENJDK_TARGET_OS" != xandroid/' make/autoconf/jvm-features.m4
+
+# 4.5 libraries.m4: 关闭所有不必要的图形/音频依赖 (取代 malformed patch)
 sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
 sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
+sed -i 's/NEEDS_LIB_FONTCONFIG=true/NEEDS_LIB_FONTCONFIG=false/g' make/autoconf/libraries.m4
+sed -i 's/NEEDS_LIB_X11=true/NEEDS_LIB_X11=false/g' make/autoconf/libraries.m4
 
 # ================= 5. 兜底修复 NDK 严格语法 =================
 echo "🔧 兜底修复 NDK 严格语法..."
