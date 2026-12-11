@@ -23,7 +23,7 @@ cd ${CURRENT_DIR}
 rm -rf openjdk jdk
 echo "🔥 克隆 JDK 28 (jdk-28+ga)..."
 # 🔥 核心修复：使用正式版标签
-git clone -b jdk-28+ga --depth 1 https://github.com/openjdk/jdk.git openjdk
+git clone -b jdk-28+6 --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
     echo "❌ 致命错误：克隆源码失败，请检查网络或分支名。"
