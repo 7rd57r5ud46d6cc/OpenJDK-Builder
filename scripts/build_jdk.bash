@@ -4,19 +4,9 @@ set +e
 cd $(dirname "$0")/..
 CURRENT_DIR=$(pwd)
 
-# ================= 1. 加载原作者环境 =================
+# ================= 1. 加载原作者环境 (不再全局 export，防止污染 buildjdk) =================
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-
-export CC="${thecc}"
-export CXX="${thecxx}"
-export LD="${NDK_TOOLCHAIN}/bin/ld.lld"
-export AR="${NDK_TOOLCHAIN}/bin/llvm-ar"
-export STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip"
-export NM="${NDK_TOOLCHAIN}/bin/llvm-nm"
-export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
-export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
-export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
 # ================= 2. 克隆纯净源码 =================
 cd ${CURRENT_DIR}
@@ -30,26 +20,95 @@ if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
 fi
 cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 应用原版补丁 =================
+# ================= 3. 应用原版补丁（不再吞掉报错，打印细节） =================
 echo "🔧 应用原版补丁..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "$PATCH_FILE" ]; then
     sed -i 's/\r//' "$PATCH_FILE"
-    patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
+    if ! patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"; then
+        echo "⚠️ 警告：补丁应用有冲突，产生以下 .rej 文件："
+        find . -name "*.rej"
+    fi
 else
     echo "❌ 严重错误：找不到补丁文件"
     exit 1
 fi
 
-# ================= 4. 强制合入 .rej 缺失的所有核心逻辑 =================
-echo "🔧 正在手动合入 .rej 缺失逻辑..."
-sed -i 's/if test "x$OPENJDK_TARGET_OS" = xmacosx; then/if test "x$OPENJDK_TARGET_OS" = xmacosx \&\& test "x$OPENJDK_TARGET_OS" != xandroid; then/' make/autoconf/flags-ldflags.m4
-sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/flags.m4
-sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/jdk-options.m4
-sed -i 's/test "x$OPENJDK_TARGET_OS" = xlinux/test "x$OPENJDK_TARGET_OS" = xlinux \&\& test "x$OPENJDK_TARGET_OS" != xandroid/' make/autoconf/jvm-features.m4
-sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
-sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
-sed -i 's/NEEDS_LIB_FONTCONFIG=true/NEEDS_LIB_FONTCONFIG=false/g' make/autoconf/libraries.m4
+# ================= 4. 精准 Python 手术：只对 ANDROID 宏生效 =================
+echo "🔧 开始执行 Python 外科手术，添加 #ifdef __ANDROID__ 保护..."
+python3 - << 'PYEOF'
+from pathlib import Path
+
+# 1. 修复 os_linux.cpp
+p = Path("src/hotspot/os/linux/os_linux.cpp")
+if p.exists():
+    text = p.read_text(encoding="utf-8")
+    # glibc version 检测
+    text = text.replace(
+        'size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);',
+        '#ifdef __ANDROID__\n    size_t n = 0;\n#else\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#endif'
+    )
+    text = text.replace(
+        'n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);',
+        '#ifdef __ANDROID__\n    n = 0;\n#else\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#endif'
+    )
+    # dlinfo 检测
+    text = text.replace(
+        'int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);',
+        '#ifdef __ANDROID__\n    int res_dli = -1;\n#else\n    int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);\n#endif'
+    )
+    p.write_text(text, encoding="utf-8")
+
+# 2. 修复 os_posix.cpp
+p2 = Path("src/hotspot/os/posix/os_posix.cpp")
+if p2.exists():
+    text2 = p2.read_text(encoding="utf-8")
+    text2 = text2.replace(
+        'return ::getloadavg(loadavg, nelem);',
+        '#ifdef __ANDROID__\n    return -1;\n#else\n    return ::getloadavg(loadavg, nelem);\n#endif'
+    )
+    p2.write_text(text2, encoding="utf-8")
+
+# 3. 修复 m4 文件（使用 replace(..., 1) 只替换第一处，防止误伤）
+p3 = Path("make/autoconf/flags-ldflags.m4")
+if p3.exists():
+    text3 = p3.read_text(encoding="utf-8")
+    text3 = text3.replace(
+        'if test "x$OPENJDK_TARGET_OS" = xmacosx; then',
+        'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then',
+        1
+    )
+    p3.write_text(text3, encoding="utf-8")
+
+p4 = Path("make/autoconf/flags.m4")
+if p4.exists():
+    text4 = p4.read_text(encoding="utf-8")
+    text4 = text4.replace(
+        'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
+        'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then',
+        1
+    )
+    p4.write_text(text4, encoding="utf-8")
+
+p5 = Path("make/autoconf/jdk-options.m4")
+if p5.exists():
+    text5 = p5.read_text(encoding="utf-8")
+    text5 = text5.replace(
+        'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
+        'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then',
+        1
+    )
+    p5.write_text(text5, encoding="utf-8")
+
+# 4. 强行关闭 libraries.m4 里的依赖
+p6 = Path("make/autoconf/libraries.m4")
+if p6.exists():
+    text6 = p6.read_text(encoding="utf-8")
+    text6 = text6.replace('NEEDS_LIB_ALSA=true', 'NEEDS_LIB_ALSA=false')
+    text6 = text6.replace('NEEDS_LIB_CUPS=true', 'NEEDS_LIB_CUPS=false')
+    text6 = text6.replace('NEEDS_LIB_FONTCONFIG=true', 'NEEDS_LIB_FONTCONFIG=false')
+    p6.write_text(text6, encoding="utf-8")
+PYEOF
 
 # ================= 5. 兜底修复 NDK 严格语法 =================
 echo "🔧 兜底修复 NDK 严格语法..."
@@ -82,21 +141,11 @@ EOC
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-# ================= 6. Configure (绝对路径锁定 Freetype) =================
+# ================= 6. Configure (双轨隔离) =================
 echo "⚙️ 开始 Configure..."
-
-# 🔥 终极修复：直接指向 install_deps.bash 编译产物所在的老巢
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
-if [ ! -d "$FREETYPE_DIR" ]; then
-    echo "❌ 错误：在 $FREETYPE_DIR 找不到 Freetype 编译产物！"
-    echo "请确保 install_deps.bash 成功执行。"
-    exit 1
-fi
 
-echo "✅ 找到 Freetype 路径: $FREETYPE_DIR"
-echo "   - Include: $FREETYPE_DIR/include/freetype2"
-echo "   - Lib: $FREETYPE_DIR/lib"
-
+# 注意：在 configure 处，显式传入 CC 和 CXX，同时也显式传入 BUILD_CC 和 BUILD_CXX
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
@@ -106,8 +155,8 @@ bash ./configure \
       OBJCOPY="${OBJCOPY}" \
       OBJDUMP="${OBJDUMP}" \
       RANLIB="${RANLIB}" \
-      BUILD_CC="clang" \
-      BUILD_CXX="clang++" \
+      BUILD_CC="gcc" \
+      BUILD_CXX="g++" \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -149,7 +198,7 @@ if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
 fi
 error_code=0
 
-# ================= 7. 编译 =================
+# ================= 7. Make 编译 =================
 cd ./build/${TARGET}
 if [ -f "spec.gmk" ]; then
   sed -i 's/-flimit-debug-info//g; s/-mllvm [^ ]*//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' spec.gmk
@@ -166,8 +215,8 @@ NM="${NM}" \
 OBJCOPY="${OBJCOPY}" \
 OBJDUMP="${OBJDUMP}" \
 RANLIB="${RANLIB}" \
-BUILD_CC="clang" \
-BUILD_CXX="clang++" || error_code=$?
+BUILD_CC="gcc" \
+BUILD_CXX="g++" || error_code=$?
 
 if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
   echo "Build failure, exited with code ${error_code}."
