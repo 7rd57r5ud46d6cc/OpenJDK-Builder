@@ -34,6 +34,8 @@ PrintConfigurationInfo
 CFLAGS="-O3 -fno-rtti" CXXFLAGS="-O3 -fno-rtti" make -j6
 make install
 find ${CURRENT_DIR}/freetype -name "libfreetype.so*" -exec cp -v {} ${DEPS_LIB_DIR}/ \;
+mkdir -p ${DEPS_INCLUDE_DIR}
+cp -rv ${CURRENT_DIR}/freetype/build/include/freetype2/* ${DEPS_INCLUDE_DIR}/ || true
 
 echo "Building libiconv..."
 git clone --depth 1 https://github.com/aaaapai/libiconv libiconv

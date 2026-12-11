@@ -41,26 +41,15 @@ else
     exit 1
 fi
 
-# ================= 4. 针对 .rej 的缺漏进行物理手术合入 =================
-echo "🔧 正在手动合入 .rej 里缺失的底层配置逻辑..."
-
-# 4.1 flags-ldflags.m4: 避开 --hash-style=gnu
+# ================= 4. 强制合入 .rej 缺失的所有核心逻辑 =================
+echo "🔧 正在手动合入 .rej 缺失逻辑..."
 sed -i 's/if test "x$OPENJDK_TARGET_OS" = xmacosx; then/if test "x$OPENJDK_TARGET_OS" = xmacosx \&\& test "x$OPENJDK_TARGET_OS" != xandroid; then/' make/autoconf/flags-ldflags.m4
-
-# 4.2 flags.m4: 允许 Android 走 sysroot 逻辑
 sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/flags.m4
-
-# 4.3 jdk-options.m4: 允许 Android
 sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/jdk-options.m4
-
-# 4.4 jvm-features.m4: 跳过 sys/sdt.h 检查
 sed -i 's/test "x$OPENJDK_TARGET_OS" = xlinux/test "x$OPENJDK_TARGET_OS" = xlinux \&\& test "x$OPENJDK_TARGET_OS" != xandroid/' make/autoconf/jvm-features.m4
-
-# 4.5 libraries.m4: 关闭所有不必要的图形/音频依赖 (取代 malformed patch)
 sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
 sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
 sed -i 's/NEEDS_LIB_FONTCONFIG=true/NEEDS_LIB_FONTCONFIG=false/g' make/autoconf/libraries.m4
-sed -i 's/NEEDS_LIB_X11=true/NEEDS_LIB_X11=false/g' make/autoconf/libraries.m4
 
 # ================= 5. 兜底修复 NDK 严格语法 =================
 echo "🔧 兜底修复 NDK 严格语法..."
@@ -93,8 +82,21 @@ EOC
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-# ================= 6. Configure =================
+# ================= 6. Configure (绝对路径锁定 Freetype) =================
 echo "⚙️ 开始 Configure..."
+
+# 🔥 终极修复：直接指向 install_deps.bash 编译产物所在的老巢
+FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
+if [ ! -d "$FREETYPE_DIR" ]; then
+    echo "❌ 错误：在 $FREETYPE_DIR 找不到 Freetype 编译产物！"
+    echo "请确保 install_deps.bash 成功执行。"
+    exit 1
+fi
+
+echo "✅ 找到 Freetype 路径: $FREETYPE_DIR"
+echo "   - Include: $FREETYPE_DIR/include/freetype2"
+echo "   - Lib: $FREETYPE_DIR/lib"
+
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
@@ -131,8 +133,10 @@ bash ./configure \
       --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
       --with-extra-cflags="-DLE_STANDALONE" \
       --with-extra-cxxflags="-DLE_STANDALONE" \
+      --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
+      --with-freetype-lib="${FREETYPE_DIR}/lib" \
       --x-libraries="${DEPS_LIB_DIR}" \
-      --x-includes="${DEPS_INCLUDE_DIR}/X11" \
+      --x-includes="${DEPS_INCLUDE_DIR}" \
       --with-toolchain-type=clang \
       --disable-full-docs \
       --enable-javac-server \
