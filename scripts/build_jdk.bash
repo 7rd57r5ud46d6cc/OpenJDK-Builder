@@ -4,9 +4,18 @@ set +e
 cd $(dirname "$0")/..
 CURRENT_DIR=$(pwd)
 
-# ================= 1. 加载原作者环境 (不再全局 export，防止污染 buildjdk) =================
+# ================= 1. 清理环境 & 加载原作者配置 =================
+unset CFLAGS CXXFLAGS LDFLAGS CPPFLAGS
 source ${CURRENT_DIR}/scripts/utils.bash
 export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# 强制指定宿主机 clang (Ubuntu runner 一定有)
+export BUILD_CC="/usr/bin/clang"
+export BUILD_CXX="/usr/bin/clang++"
+if [ ! -f "$BUILD_CC" ]; then
+    BUILD_CC="clang"
+    BUILD_CXX="clang++"
+fi
 
 # ================= 2. 克隆纯净源码 =================
 cd ${CURRENT_DIR}
@@ -15,35 +24,31 @@ echo "🔥 克隆 JDK 28 (jdk-28+6)..."
 git clone -b jdk-28+6 --depth 1 https://github.com/openjdk/jdk.git openjdk
 
 if [ ! -d "${CURRENT_DIR}/openjdk" ]; then
-    echo "❌ 致命错误：克隆源码失败，请检查网络或分支名。"
+    echo "❌ 致命错误：克隆源码失败"
     exit 1
 fi
 cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 应用原版补丁（不再吞掉报错，打印细节） =================
+# ================= 3. 应用原版补丁 (允许打不上，但后面会补) =================
 echo "🔧 应用原版补丁..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "$PATCH_FILE" ]; then
     sed -i 's/\r//' "$PATCH_FILE"
-    if ! patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"; then
-        echo "⚠️ 警告：补丁应用有冲突，产生以下 .rej 文件："
-        find . -name "*.rej"
-    fi
+    patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 else
     echo "❌ 严重错误：找不到补丁文件"
     exit 1
 fi
 
-# ================= 4. 精准 Python 手术：只对 ANDROID 宏生效 =================
-echo "🔧 开始执行 Python 外科手术，添加 #ifdef __ANDROID__ 保护..."
+# ================= 4. 精准 Python 手术：添加 __ANDROID__ 保护宏 =================
+echo "🔧 开始执行 Python 外科手术..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
-# 1. 修复 os_linux.cpp
+# 修复 os_linux.cpp
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
-    # glibc version 检测
     text = text.replace(
         'size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);',
         '#ifdef __ANDROID__\n    size_t n = 0;\n#else\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#endif'
@@ -52,14 +57,13 @@ if p.exists():
         'n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);',
         '#ifdef __ANDROID__\n    n = 0;\n#else\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#endif'
     )
-    # dlinfo 检测
     text = text.replace(
         'int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);',
         '#ifdef __ANDROID__\n    int res_dli = -1;\n#else\n    int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);\n#endif'
     )
     p.write_text(text, encoding="utf-8")
 
-# 2. 修复 os_posix.cpp
+# 修复 os_posix.cpp
 p2 = Path("src/hotspot/os/posix/os_posix.cpp")
 if p2.exists():
     text2 = p2.read_text(encoding="utf-8")
@@ -69,38 +73,25 @@ if p2.exists():
     )
     p2.write_text(text2, encoding="utf-8")
 
-# 3. 修复 m4 文件（使用 replace(..., 1) 只替换第一处，防止误伤）
+# 精准替换 m4 文件
 p3 = Path("make/autoconf/flags-ldflags.m4")
 if p3.exists():
     text3 = p3.read_text(encoding="utf-8")
-    text3 = text3.replace(
-        'if test "x$OPENJDK_TARGET_OS" = xmacosx; then',
-        'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then',
-        1
-    )
+    text3 = text3.replace('if test "x$OPENJDK_TARGET_OS" = xmacosx; then', 'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then', 1)
     p3.write_text(text3, encoding="utf-8")
 
 p4 = Path("make/autoconf/flags.m4")
 if p4.exists():
     text4 = p4.read_text(encoding="utf-8")
-    text4 = text4.replace(
-        'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
-        'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then',
-        1
-    )
+    text4 = text4.replace('elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then', 1)
     p4.write_text(text4, encoding="utf-8")
 
 p5 = Path("make/autoconf/jdk-options.m4")
 if p5.exists():
     text5 = p5.read_text(encoding="utf-8")
-    text5 = text5.replace(
-        'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
-        'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then',
-        1
-    )
+    text5 = text5.replace('elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then', 1)
     p5.write_text(text5, encoding="utf-8")
 
-# 4. 强行关闭 libraries.m4 里的依赖
 p6 = Path("make/autoconf/libraries.m4")
 if p6.exists():
     text6 = p6.read_text(encoding="utf-8")
@@ -141,12 +132,13 @@ EOC
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
-# ================= 6. Configure (双轨隔离) =================
+# ================= 6. Configure (彻底分离宿主机与目标机) =================
 echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 
-# 注意：在 configure 处，显式传入 CC 和 CXX，同时也显式传入 BUILD_CC 和 BUILD_CXX
 bash ./configure \
+      BUILD_CC="${BUILD_CC}" \
+      BUILD_CXX="${BUILD_CXX}" \
       CC="${thecc}" \
       CXX="${thecxx}" \
       AR="${AR}" \
@@ -155,8 +147,7 @@ bash ./configure \
       OBJCOPY="${OBJCOPY}" \
       OBJDUMP="${OBJDUMP}" \
       RANLIB="${RANLIB}" \
-      BUILD_CC="gcc" \
-      BUILD_CXX="g++" \
+      --openjdk-target="${TARGET}" \
       --with-version-pre="ea" \
       --with-vendor-name="OpenJDK" \
       --with-vendor-bug-url="https://github.com/aaaapai/OpenJDK-Builder/issues/" \
@@ -164,9 +155,6 @@ bash ./configure \
       --with-vendor-version-string="OpenJDK-built-with-aaaapai-OpenJDK-Builder" \
       --with-vendor-url="https://github.com/openjdk/" \
       --with-conf-name="${TARGET}" \
-      --build="x86_64-pc-linux-gnu" \
-      --host="${TARGET}" \
-      --target="${TARGET}" \
       --with-boot-jdk-jvmargs="-Xms3G -Xmx3G -XX:+UseThreadPriorities -XX:MetaspaceSize=256M -XX:+UseG1GC" \
       --with-jvm-variants="server" \
       --with-jvm-features="" \
@@ -207,6 +195,8 @@ fi
 echo "🚀 开启编译..."
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
 make JOBS=6 images \
+BUILD_CC="${BUILD_CC}" \
+BUILD_CXX="${BUILD_CXX}" \
 CC="${thecc}" \
 CXX="${thecxx}" \
 AR="${AR}" \
@@ -214,9 +204,7 @@ STRIP="${STRIP}" \
 NM="${NM}" \
 OBJCOPY="${OBJCOPY}" \
 OBJDUMP="${OBJDUMP}" \
-RANLIB="${RANLIB}" \
-BUILD_CC="gcc" \
-BUILD_CXX="g++" || error_code=$?
+RANLIB="${RANLIB}" || error_code=$?
 
 if [ -n "$error_code" ] && [ "$error_code" -ne 0 ]; then
   echo "Build failure, exited with code ${error_code}."
