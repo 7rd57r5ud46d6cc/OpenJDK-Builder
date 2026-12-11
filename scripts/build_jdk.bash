@@ -18,45 +18,46 @@ export OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy"
 export OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump"
 export RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib"
 
-# ================= 2. 克隆源码 =================
+# ================= 2. 克隆纯净源码 =================
 cd ${CURRENT_DIR}
 rm -rf openjdk jdk
-echo "🔥 克隆 JDK 28..."
-git clone -b jdk-28+1 --depth 1 https://github.com/openjdk/jdk.git openjdk
+echo "🔥 克隆 JDK 28 (jdk-28)..."
+git clone -b jdk-28 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd ${CURRENT_DIR}/openjdk
 
-# ================= 3. 宽容应用补丁 =================
-echo "🔧 开始应用原版补丁 (允许失败)..."
+# ================= 3. 应用补丁 (保留 src 下的修改，忽略 m4 的报错) =================
+echo "🔧 应用原版补丁 (自动忽略 m4 失败)..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "$PATCH_FILE" ]; then
     sed -i 's/\r//' "$PATCH_FILE"
-    # 强行打补丁，能打多少打多少
-    patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE"
-    
-    # 清理掉所有 .rej 和 .orig 文件，防止污染
-    find . -name "*.rej" -delete
-    find . -name "*.orig" -delete
+    # 允许 reject，让 src 目录下的代码成功打进去
+    patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
+else
+    echo "❌ 严重错误：找不到补丁文件"
+    exit 1
 fi
 
-# ================= 4. 核心手术：强行修复没打上的 .m4 文件 =================
-echo "🔧 强行缝合 .m4 文件中的 Android 逻辑..."
+# ================= 4. 补齐 .rej 里的关键宏定义 (核心修复) =================
+echo "🔧 正在通过 sed 手动合入 .rej 的底层逻辑..."
 
-# 自动把所有针对 linux 的检测，都加上 android
-for file in make/autoconf/flags-ldflags.m4 make/autoconf/flags-other.m4 make/autoconf/flags.m4 make/autoconf/jdk-options.m4 make/autoconf/jvm-features.m4 make/autoconf/platform.m4; do
-    if [ -f "$file" ]; then
-        # 把 xlinux 替换为 xlinux || xandroid
-        sed -i 's/test "x\$OPENJDK_TARGET_OS" = xlinux;/test "x\$OPENJDK_TARGET_OS" = xlinux || test "x\$OPENJDK_TARGET_OS" = xandroid;/g' "$file"
-        sed -i 's/test "x\$OPENJDK_TARGET_OS" = "xlinux";/test "x\$OPENJDK_TARGET_OS" = "xlinux" || test "x\$OPENJDK_TARGET_OS" = "xandroid";/g' "$file"
-    fi
-done
+# 4.1 flags-ldflags.m4: 避开 --hash-style=gnu
+sed -i 's/if test "x$OPENJDK_TARGET_OS" = xmacosx; then/if test "x$OPENJDK_TARGET_OS" = xmacosx \&\& test "x$OPENJDK_TARGET_OS" != xandroid; then/' make/autoconf/flags-ldflags.m4
 
-# 强行关闭 ALSA 和 CUPS 检测（解决 configure 报错）
+# 4.2 flags.m4: 允许 Android 走 sysroot 逻辑
+sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/flags.m4
+
+# 4.3 jdk-options.m4: 允许 Android
+sed -i 's/elif test "x$OPENJDK_TARGET_OS" = xlinux; then/elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then/' make/autoconf/jdk-options.m4
+
+# 4.4 jvm-features.m4: 跳过 sys/sdt.h
+sed -i 's/test "x$OPENJDK_TARGET_OS" = xlinux/test "x$OPENJDK_TARGET_OS" = xlinux \&\& test "x$OPENJDK_TARGET_OS" != xandroid/' make/autoconf/jvm-features.m4
+
+# 4.5 暴力干掉 ALSA 检查
 sed -i 's/NEEDS_LIB_ALSA=true/NEEDS_LIB_ALSA=false/g' make/autoconf/libraries.m4
 sed -i 's/NEEDS_LIB_CUPS=true/NEEDS_LIB_CUPS=false/g' make/autoconf/libraries.m4
-sed -i 's/NEEDS_LIB_FONTCONFIG=true/NEEDS_LIB_FONTCONFIG=false/g' make/autoconf/libraries.m4
 
-# ================= 5. 兜底修复 C++ 编译报错 =================
-echo "🔧 清理 NDK 严格语法..."
+# ================= 5. 兜底修复 NDK 严格语法 =================
+echo "🔧 兜底修复 NDK 严格语法..."
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
 
 python3 - << 'PYEOF'
@@ -87,7 +88,7 @@ sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
 sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
 
 # ================= 6. Configure =================
-echo "⚙️ 开始 Configure (已移除 --disable-jsound)..."
+echo "⚙️ 开始 Configure..."
 bash ./configure \
       CC="${thecc}" \
       CXX="${thecxx}" \
