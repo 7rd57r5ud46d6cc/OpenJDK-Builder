@@ -12,15 +12,6 @@ export PATH="${NDK_TOOLCHAIN}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/
 export BUILD_CC="/usr/bin/clang"
 export BUILD_CXX="/usr/bin/clang++"
 
-: "${CC:=${NDK_TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang}"
-: "${CXX:=${NDK_TOOLCHAIN}/bin/aarch64-linux-android${ANDROID_API}-clang++}"
-: "${OBJCOPY:=${NDK_TOOLCHAIN}/bin/llvm-objcopy}"
-: "${NM:=${NDK_TOOLCHAIN}/bin/llvm-nm}"
-: "${OBJDUMP:=${NDK_TOOLCHAIN}/bin/llvm-objdump}"
-: "${RANLIB:=${NDK_TOOLCHAIN}/bin/llvm-ranlib}"
-: "${STRIP:=${NDK_TOOLCHAIN}/bin/llvm-strip}"
-: "${AR:=${NDK_TOOLCHAIN}/bin/llvm-ar}"
-
 # ================= 2. 克隆源码 =================
 cd "${CURRENT_DIR}" || exit 1
 rm -rf openjdk jdk
@@ -36,53 +27,32 @@ if [ -f "$PATCH_FILE" ]; then
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
 
-# ================= 4. 精准修复 .m4 与 NDK 兼容 =================
-echo "🔧 修复 .m4 配置与 NDK 头文件冲突..."
+# ================= 4. 采用精准 sed / Python 合入缺失逻辑 =================
+echo "🔧 精准修复配置与宏定义..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
-def replace_once(path_str, old, new):
-    p = Path(path_str)
+def safe_replace(path, old, new, desc=""):
+    p = Path(path)
     if not p.exists():
+        print(f"⚠️ 找不到文件: {path}")
         return
     content = p.read_text(encoding="utf-8")
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
+        print(f"✅ 成功替换: {desc}")
 
-replace_once(
-    "make/autoconf/flags-ldflags.m4",
-    'if test "x$OPENJDK_TARGET_OS" != xmacosx; then',
-    'if test "x$OPENJDK_TARGET_OS" != xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then'
+# 1. 修复 -lpthread 和 -lrt 注入 (Bionic 自带)
+safe_replace(
+    "make/autoconf/libraries.m4",
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"',
+    "修复 LIBPTHREAD"
 )
-replace_once(
-    "make/autoconf/flags-ldflags.m4",
-    'if test "x$OPENJDK_TARGET_OS" = xmacosx; then',
-    'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then'
-)
-replace_once(
-    "make/autoconf/flags.m4",
-    'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
-    'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then'
-)
-replace_once(
-    "make/autoconf/jdk-options.m4",
-    'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
-    'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then'
-)
-replace_once(
-    "make/autoconf/jvm-features.m4",
-    'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
-    'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then'
-)
+# 移除 librt
+safe_replace("make/autoconf/libraries.m4", "-lrt", "", "移除 -lrt")
 
-p_lib = Path("make/autoconf/libraries.m4")
-if p_lib.exists():
-    lib_text = p_lib.read_text(encoding="utf-8")
-    for k in ("NEEDS_LIB_ALSA=true", "NEEDS_LIB_CUPS=true", "NEEDS_LIB_FONTCONFIG=true"):
-        lib_text = lib_text.replace(k, k.replace("=true", "=false"))
-    p_lib.write_text(lib_text, encoding="utf-8")
-
-# 🔥 核心修复：彻底斩断 ELF_ST_TYPE 的双向宏展开循环
+# 2. 修复 ELF 宏自引用循环
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
 if p_elf.exists():
     elf_text = p_elf.read_text(encoding="utf-8")
@@ -97,6 +67,41 @@ if p_elf.exists():
 #endif"""
     if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
         p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
+        print("✅ 修复 ELF_ST_TYPE 宏循环")
+
+# 3. 补全 m4 缺失逻辑
+safe_replace(
+    "make/autoconf/flags-ldflags.m4",
+    'if test "x$OPENJDK_TARGET_OS" != xmacosx; then',
+    'if test "x$OPENJDK_TARGET_OS" != xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then'
+)
+safe_replace(
+    "make/autoconf/flags-ldflags.m4",
+    'if test "x$OPENJDK_TARGET_OS" = xmacosx; then',
+    'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then'
+)
+safe_replace(
+    "make/autoconf/flags.m4",
+    'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
+    'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then'
+)
+safe_replace(
+    "make/autoconf/jdk-options.m4",
+    'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
+    'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then'
+)
+safe_replace(
+    "make/autoconf/jvm-features.m4",
+    'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
+    'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then'
+)
+
+p_lib = Path("make/autoconf/libraries.m4")
+if p_lib.exists():
+    lib_text = p_lib.read_text(encoding="utf-8")
+    for k in ("NEEDS_LIB_ALSA=true", "NEEDS_LIB_CUPS=true", "NEEDS_LIB_FONTCONFIG=true"):
+        lib_text = lib_text.replace(k, k.replace("=true", "=false"))
+    p_lib.write_text(lib_text, encoding="utf-8")
 PYEOF
 
 # ================= 5. 物理清剿 glibc =================
@@ -105,44 +110,39 @@ sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
 python3 - << 'PYEOF'
 from pathlib import Path
-
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
-    replacements = [
-        (
-            "size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);",
-            "#ifndef __ANDROID__\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#else\n    size_t n = 0;\n#endif"
-        ),
-        (
-            "confstr(_CS_GNU_LIBC_VERSION, str, n);",
-            "#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBC_VERSION, str, n);\n#endif"
-        ),
-        (
-            "n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);",
-            "#ifndef __ANDROID__\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#else\n    n = 0;\n#endif"
-        ),
-        (
-            "confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);",
-            "#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);\n#endif"
-        ),
-        (
-            "int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);",
-            "#ifndef __ANDROID__\n    int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);\n#else\n    int res_dli = -1;\n#endif"
-        ),
-    ]
-    for old, new in replacements:
-        if old in text and new not in text:
-            text = text.replace(old, new)
+    text = text.replace(
+        "size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);",
+        "#ifndef __ANDROID__\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#else\n    size_t n = 0;\n#endif"
+    )
+    text = text.replace(
+        "confstr(_CS_GNU_LIBC_VERSION, str, n);",
+        "#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBC_VERSION, str, n);\n#endif"
+    )
+    text = text.replace(
+        "n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);",
+        "#ifndef __ANDROID__\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#else\n    n = 0;\n#endif"
+    )
+    text = text.replace(
+        "confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);",
+        "#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBPTHREAD_VERSION, str, n);\n#endif"
+    )
+    text = text.replace(
+        "int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);",
+        "#ifndef __ANDROID__\n    int res_dli = ::dlinfo(lib, RTLD_DI_LINKMAP, &lmap);\n#else\n    int res_dli = -1;\n#endif"
+    )
     p.write_text(text, encoding="utf-8")
 
 p2 = Path("src/hotspot/os/posix/os_posix.cpp")
 if p2.exists():
     text2 = p2.read_text(encoding="utf-8")
-    old2 = "return ::getloadavg(loadavg, nelem);"
-    new2 = "#ifndef __ANDROID__\n    return ::getloadavg(loadavg, nelem);\n#else\n    return -1;\n#endif"
-    if old2 in text2 and new2 not in text2:
-        p2.write_text(text2.replace(old2, new2), encoding="utf-8")
+    text2 = text2.replace(
+        "return ::getloadavg(loadavg, nelem);",
+        "#ifndef __ANDROID__\n    return ::getloadavg(loadavg, nelem);\n#else\n    return -1;\n#endif"
+    )
+    p2.write_text(text2, encoding="utf-8")
 PYEOF
 
 find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) \
@@ -168,7 +168,6 @@ echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
 
-# 🔥 核心修复：去掉了 CC, CXX, RANLIB，保留关键交叉编译变量与 BUILD 工具
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
@@ -224,10 +223,11 @@ fi
 
 echo "🚀 开启编译..."
 make_code=0
+# 🔥 强行给宿主机编译器加上 64 位宏，解决 x86 内联汇编非法约束
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   make JOBS=6 images \
-  BUILD_CC="${BUILD_CC}" \
-  BUILD_CXX="${BUILD_CXX}" \
+  BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
+  BUILD_CXX="${BUILD_CXX} -m64 -D_LP64 -DAMD64" \
   CC="${CC}" \
   CXX="${CXX}" \
   AR="${AR}" \
