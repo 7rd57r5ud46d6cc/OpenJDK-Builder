@@ -27,8 +27,8 @@ if [ -f "$PATCH_FILE" ]; then
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
 
-# ================= 4. 终极手术：扫清目标机 Bionic 异常冲突与 m4 缺失 =================
-echo "🔧 精准修复 .m4 与目标机 noexcept 冲突..."
+# ================= 4. Python 终极外科手术（安全注入宏与依赖清除） =================
+echo "🔧 执行 Python 外科手术 (屏蔽冲突、注入 64 位宏)..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
@@ -39,31 +39,31 @@ def safe_replace(path, old, new):
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 🔥 核心修复 1：直接干掉 forbiddenFunctions 和 cstdlib 里的 noexcept！
-# 为了让宏参数不缺失，我们将 "NOT_AIX(noexcept)" 替换为空，", noexcept," 替换为 ", ," 
-files_to_fix = [
-    "src/hotspot/share/utilities/forbiddenFunctions.hpp",
-    "src/hotspot/os/posix/forbiddenFunctions_posix.hpp",
-    "src/hotspot/share/cppstdlib/cstdlib.hpp"
-]
-for f in files_to_fix:
-    p = Path(f)
-    if p.exists():
-        text = p.read_text(encoding="utf-8")
-        text = text.replace("NOT_AIX(noexcept)", "")
-        text = text.replace(" noexcept,", ",")
-        text = text.replace("noexcept,", ",")
-        text = text.replace(", noexcept)", ", )")
-        p.write_text(text, encoding="utf-8")
+# 1. 屏蔽 forbiddenFunctions 的引用
+p_gd = Path("src/hotspot/share/utilities/globalDefinitions.hpp")
+if p_gd.exists():
+    gd_text = p_gd.read_text(encoding="utf-8")
+    if '#include "utilities/forbiddenFunctions.hpp"' in gd_text:
+        p_gd.write_text(gd_text.replace('#include "utilities/forbiddenFunctions.hpp"', '// #include "utilities/forbiddenFunctions.hpp"'), encoding="utf-8")
 
-# 修复 libpthread 和 librt
-safe_replace(
-    "make/autoconf/libraries.m4",
-    'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
-    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"'
-)
+# 2. 在 cstdlib.hpp 顶部插入空宏保护
+p_cstdlib = Path("src/hotspot/share/cppstdlib/cstdlib.hpp")
+if p_cstdlib.exists():
+    text = p_cstdlib.read_text(encoding="utf-8")
+    guard_macros = """#ifndef FORBID_C_FUNCTION
+#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)
+#endif
+#ifndef FORBID_IMPORTED_C_FUNCTION
+#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)
+#endif
+#ifndef FORBID_IMPORTED_NORETURN_C_FUNCTION
+#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)
+#endif
+"""
+    if "#ifndef FORBID_C_FUNCTION" not in text[:200]:
+        p_cstdlib.write_text(guard_macros + text, encoding="utf-8")
 
-# 修复 ELF 宏自引用
+# 3. 修复 ELF 宏自引用
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
 if p_elf.exists():
     elf_text = p_elf.read_text(encoding="utf-8")
@@ -75,11 +75,36 @@ if p_elf.exists():
 #define ELF64_ST_TYPE(x) ((x) & 0xf)
 #else
 #define ELF_ST_TYPE ELF64_ST_TYPE
-#endif"""
+#endif
+"""
     if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
         p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
 
-# 关闭 ALSA/CUPS/FONTCONFIG
+# 4. 安全注入 _Nonnull 欺骗头文件
+fix_hpp = Path("/tmp/android_fix.hpp")
+fix_hpp.write_text("""#ifdef __ANDROID__
+#define _Nonnull
+#define _Nullable
+#define __nonnull(x)
+#define __nullable
+#define _Nullable_result
+#endif
+""", encoding="utf-8")
+
+for f in ["src/hotspot/os/linux/os_linux.cpp", "src/hotspot/os/posix/os_posix.cpp"]:
+    p = Path(f)
+    if p.exists():
+        content = p.read_text(encoding="utf-8")
+        if '#include "/tmp/android_fix.hpp"' not in content:
+            p.write_text('#include "/tmp/android_fix.hpp"\n' + content, encoding="utf-8")
+
+# 5. 修复 m4 与依赖
+safe_replace(
+    "make/autoconf/libraries.m4",
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"'
+)
+
 p_lib = Path("make/autoconf/libraries.m4")
 if p_lib.exists():
     lib_text = p_lib.read_text(encoding="utf-8")
@@ -87,21 +112,15 @@ if p_lib.exists():
         lib_text = lib_text.replace(k, k.replace("=true", "=false"))
     p_lib.write_text(lib_text, encoding="utf-8")
 
-# m4 缺失补全
 safe_replace("make/autoconf/flags.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jdk-options.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jvm-features.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then')
-PYEOF
 
-# ================= 5. 物理清剿 glibc =================
-echo "🔧 清剿 glibc 残留..."
-sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
-
-python3 - << 'PYEOF'
-from pathlib import Path
+# 6. 物理清剿 glibc
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
+    text = text.replace('#error "glibc too old (< 2.3.2)"', '')
     text = text.replace("size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);", "#ifndef __ANDROID__\n    size_t n = confstr(_CS_GNU_LIBC_VERSION, nullptr, 0);\n#else\n    size_t n = 0;\n#endif")
     text = text.replace("confstr(_CS_GNU_LIBC_VERSION, str, n);", "#ifndef __ANDROID__\n    confstr(_CS_GNU_LIBC_VERSION, str, n);\n#endif")
     text = text.replace("n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);", "#ifndef __ANDROID__\n    n = confstr(_CS_GNU_LIBPTHREAD_VERSION, nullptr, 0);\n#else\n    n = 0;\n#endif")
@@ -116,19 +135,7 @@ if p2.exists():
     p2.write_text(text2, encoding="utf-8")
 PYEOF
 
-cat << 'EOC' > /tmp/android_fix.hpp
-#ifdef __ANDROID__
-#define _Nonnull
-#define _Nullable
-#define __nonnull(x)
-#define __nullable
-#define _Nullable_result
-#endif
-EOC
-grep -qxF '#include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp || sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/linux/os_linux.cpp
-grep -qxF '#include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp || sed -i '1i #include "/tmp/android_fix.hpp"' src/hotspot/os/posix/os_posix.cpp
-
-# ================= 6. Configure =================
+# ================= 5. Configure =================
 echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
@@ -136,14 +143,11 @@ error_code=0
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
-  BUILD_CFLAGS="-m64 -D_LP64 -DAMD64" \
-  BUILD_CXXFLAGS="-m64 -D_LP64 -DAMD64" \
   AR="${NDK_TOOLCHAIN}/bin/llvm-ar" \
   STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip" \
   NM="${NDK_TOOLCHAIN}/bin/llvm-nm" \
   OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy" \
   OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump" \
-  RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib" \
   --build="x86_64-pc-linux-gnu" \
   --openjdk-target="${TARGET}" \
   --with-version-pre="ea" \
@@ -184,9 +188,8 @@ if [ "$error_code" -ne 0 ]; then
   exit "$error_code"
 fi
 
-# ================= 7. Make =================
+# ================= 6. Make =================
 cd "./build/${TARGET}" || exit 1
-
 if [ -f "spec.gmk" ]; then
   echo "🧹 清洗 spec.gmk 残留..."
   sed -i 's/-lpthread//g; s/-lrt//g' spec.gmk
@@ -195,6 +198,7 @@ fi
 
 echo "🚀 开启编译..."
 make_code=0
+# 🔥 关键修复：在 make 阶段传入 64 位宏，强行修正宿主机 buildjdk 的汇编约束
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   make JOBS=6 images \
   BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
@@ -206,6 +210,6 @@ if [ "$make_code" -ne 0 ]; then
 fi
 
 cd "${CURRENT_DIR}" || exit 1
-cd_to_script_dir
-bash ./remove_debuginfo.bash || true
-bash ./pack_java.bash || true
+cd_to_script_dir || true
+bash ./scripts/remove_debuginfo.bash || true
+bash ./scripts/pack_java.bash || true
