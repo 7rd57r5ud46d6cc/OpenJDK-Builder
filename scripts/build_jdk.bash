@@ -31,7 +31,7 @@ echo "🧹 清理补丁产生的 .rej 残留..."
 find . -name "*.rej" -delete
 
 # ================= 4. Python 终极源头手术 =================
-echo "🔧 执行 Python 外科手术 (彻底禁用宏检查与屏蔽)..."
+echo "🔧 执行 Python 外科手术 (解决宏重定义与兼容性)..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
@@ -42,22 +42,17 @@ def safe_replace(path, old, new):
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 🔥 核心修复：在源头 compilerWarnings.hpp 彻底把这三个宏置空
+# 🔥 核心修复 1：将 compilerWarnings.hpp 里的原宏定义直接干掉，而不是叠加
 p_compiler = Path("src/hotspot/share/utilities/compilerWarnings.hpp")
 if p_compiler.exists():
     text = p_compiler.read_text(encoding="utf-8")
-    guard = """
-#if defined(__ANDROID__)
-#undef FORBID_C_FUNCTION
-#undef FORBID_IMPORTED_C_FUNCTION
-#undef FORBID_IMPORTED_NORETURN_C_FUNCTION
-#define FORBID_C_FUNCTION(...)
-#define FORBID_IMPORTED_C_FUNCTION(...)
-#define FORBID_IMPORTED_NORETURN_C_FUNCTION(...)
-#endif
-"""
-    if "#undef FORBID_C_FUNCTION" not in text:
-        p_compiler.write_text(guard + text, encoding="utf-8")
+    # 用正则匹配或者直接删除原来定义的 FORBID_ 宏，替换为空
+    import re
+    # 删掉原来的定义，防止 -Wmacro-redefined 警告
+    text = re.sub(r'#define FORBID_C_FUNCTION\(.*?\)\s+.*?\n', '#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
+    text = re.sub(r'#define FORBID_IMPORTED_C_FUNCTION\(.*?\)\s+.*?\n', '#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
+    text = re.sub(r'#define FORBID_IMPORTED_NORETURN_C_FUNCTION\(.*?\)\s+.*?\n', '#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
+    p_compiler.write_text(text, encoding="utf-8")
 
 # 注释掉 globalDefinitions.hpp 里的引用
 p_gd = Path("src/hotspot/share/utilities/globalDefinitions.hpp")
@@ -65,6 +60,13 @@ if p_gd.exists():
     gd_text = p_gd.read_text(encoding="utf-8")
     if '#include "utilities/forbiddenFunctions.hpp"' in gd_text:
         p_gd.write_text(gd_text.replace('#include "utilities/forbiddenFunctions.hpp"', '// #include "utilities/forbiddenFunctions.hpp"'), encoding="utf-8")
+
+# 🔥 核心修复 2：给 immediate_aarch64.cpp 加头文件，防止类型未声明
+p_immediate = Path("src/hotspot/cpu/aarch64/immediate_aarch64.cpp")
+if p_immediate.exists():
+    imm_text = p_immediate.read_text(encoding="utf-8")
+    if "#include <cstdint>" not in imm_text:
+        p_immediate.write_text('#include <cstdint>\n#include <cstdlib>\n' + imm_text, encoding="utf-8")
 
 # 修复 ELF 宏自引用
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
