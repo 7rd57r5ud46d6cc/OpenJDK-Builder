@@ -30,8 +30,8 @@ fi
 echo "🧹 清理补丁产生的 .rej 残留..."
 find . -name "*.rej" -delete
 
-# ================= 4. Python 终极源头手术 =================
-echo "🔧 执行 Python 外科手术 (解决宏重定义与兼容性)..."
+# ================= 4. Python 终极外科手术 (安全空宏与依赖处理) =================
+echo "🔧 执行 Python 外科手术 (安全宏覆盖与屏蔽)..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
@@ -42,17 +42,22 @@ def safe_replace(path, old, new):
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 🔥 核心修复 1：将 compilerWarnings.hpp 里的原宏定义直接干掉，而不是叠加
+# 🔥 核心修复 1：在 compilerWarnings.hpp 顶部安全重定义宏，彻底避免多行正则的破坏
 p_compiler = Path("src/hotspot/share/utilities/compilerWarnings.hpp")
 if p_compiler.exists():
     text = p_compiler.read_text(encoding="utf-8")
-    # 用正则匹配或者直接删除原来定义的 FORBID_ 宏，替换为空
-    import re
-    # 删掉原来的定义，防止 -Wmacro-redefined 警告
-    text = re.sub(r'#define FORBID_C_FUNCTION\(.*?\)\s+.*?\n', '#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
-    text = re.sub(r'#define FORBID_IMPORTED_C_FUNCTION\(.*?\)\s+.*?\n', '#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
-    text = re.sub(r'#define FORBID_IMPORTED_NORETURN_C_FUNCTION\(.*?\)\s+.*?\n', '#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
-    p_compiler.write_text(text, encoding="utf-8")
+    safe_header = """
+#if defined(__ANDROID__)
+#undef FORBID_C_FUNCTION
+#undef FORBID_IMPORTED_C_FUNCTION
+#undef FORBID_IMPORTED_NORETURN_C_FUNCTION
+#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)
+#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)
+#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)
+#endif
+"""
+    if "#undef FORBID_C_FUNCTION" not in text:
+        p_compiler.write_text(safe_header + text, encoding="utf-8")
 
 # 注释掉 globalDefinitions.hpp 里的引用
 p_gd = Path("src/hotspot/share/utilities/globalDefinitions.hpp")
@@ -60,13 +65,6 @@ if p_gd.exists():
     gd_text = p_gd.read_text(encoding="utf-8")
     if '#include "utilities/forbiddenFunctions.hpp"' in gd_text:
         p_gd.write_text(gd_text.replace('#include "utilities/forbiddenFunctions.hpp"', '// #include "utilities/forbiddenFunctions.hpp"'), encoding="utf-8")
-
-# 🔥 核心修复 2：给 immediate_aarch64.cpp 加头文件，防止类型未声明
-p_immediate = Path("src/hotspot/cpu/aarch64/immediate_aarch64.cpp")
-if p_immediate.exists():
-    imm_text = p_immediate.read_text(encoding="utf-8")
-    if "#include <cstdint>" not in imm_text:
-        p_immediate.write_text('#include <cstdint>\n#include <cstdlib>\n' + imm_text, encoding="utf-8")
 
 # 修复 ELF 宏自引用
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
@@ -84,24 +82,6 @@ if p_elf.exists():
 """
     if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
         p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
-
-# 注入 _Nonnull 欺骗头文件
-fix_hpp = Path("/tmp/android_fix.hpp")
-fix_hpp.write_text("""#ifdef __ANDROID__
-#define _Nonnull
-#define _Nullable
-#define __nonnull(x)
-#define __nullable
-#define _Nullable_result
-#endif
-""", encoding="utf-8")
-
-for f in ["src/hotspot/os/linux/os_linux.cpp", "src/hotspot/os/posix/os_posix.cpp"]:
-    p = Path(f)
-    if p.exists():
-        content = p.read_text(encoding="utf-8")
-        if '#include "/tmp/android_fix.hpp"' not in content:
-            p.write_text('#include "/tmp/android_fix.hpp"\n' + content, encoding="utf-8")
 
 # 修复 m4 与依赖
 safe_replace(
@@ -121,7 +101,7 @@ safe_replace("make/autoconf/flags.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux
 safe_replace("make/autoconf/jdk-options.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jvm-features.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then')
 
-# 物理清剿 glibc
+# 🔥 物理清剿 glibc (直接通过文件读写，不依赖 sed 匹配空格)
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
@@ -145,6 +125,7 @@ echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
 
+# 🔥 核心修复 2：不再往源码里插 #include 处理 _Nonnull，而是直接通过 CFLAGS 注入空宏定义！
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
@@ -175,8 +156,8 @@ bash ./configure \
   --with-native-debug-symbols=none \
   --with-devkit="${NDK_TOOLCHAIN}" \
   --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
-  --with-extra-cflags="-DLE_STANDALONE" \
-  --with-extra-cxxflags="-DLE_STANDALONE" \
+  --with-extra-cflags="-DLE_STANDALONE -D_Nonnull= -D_Nullable= -D__nonnull(x)= -D__nullable= -D_Nullable_result=" \
+  --with-extra-cxxflags="-DLE_STANDALONE -D_Nonnull= -D_Nullable= -D__nonnull(x)= -D__nullable= -D_Nullable_result=" \
   --with-extra-ldflags="-Wl,--undefined-version" \
   --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
   --with-freetype-lib="${FREETYPE_DIR}/lib" \
@@ -203,14 +184,21 @@ fi
 
 echo "🚀 开启编译..."
 make_code=0
-# 强行指定 64 位宏给宿主机 buildjdk
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   make JOBS=6 images \
   BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
   BUILD_CXX="${BUILD_CXX} -m64 -D_LP64 -DAMD64" || make_code=$?
 
+# 🔥 核心修复 3：失败时自动打印 failure-logs
 if [ "$make_code" -ne 0 ]; then
-  echo "Build failure, exited with code ${make_code}."
+  echo "❌ Build failure, exited with code ${make_code}."
+  if [ -d "make-support/failure-logs" ]; then
+    echo "=========== FAILURE LOGS ==========="
+    find make-support/failure-logs -type f | head -n 5 | while read log_file; do
+      echo "--- $log_file ---"
+      cat "$log_file"
+    done
+  fi
   exit "$make_code"
 fi
 
