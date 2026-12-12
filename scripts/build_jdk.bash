@@ -27,11 +27,8 @@ if [ -f "$PATCH_FILE" ]; then
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
 
-# ================= 4. 物理清洗 -lpthread / -lrt 与宏定义 =================
-echo "🔧 物理清洗 libpthread / librt 与依赖..."
-# 暴力从所有 m4 文件中删除 -lpthread 和 -lrt
-find make/autoconf -name "*.m4" -exec sed -i 's/-lpthread//g; s/-lrt//g' {} +
-
+# ================= 4. 修复 m4 配置 (不再动 forbiddenFunctions) =================
+echo "🔧 修复配置..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
@@ -42,7 +39,14 @@ def safe_replace(path, old, new):
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 修复 ELF 宏自引用循环
+# 清理 libpthread 和 librt
+safe_replace(
+    "make/autoconf/libraries.m4",
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"'
+)
+
+# 修复 ELF 宏自引用
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
 if p_elf.exists():
     elf_text = p_elf.read_text(encoding="utf-8")
@@ -73,7 +77,7 @@ safe_replace("make/autoconf/jvm-features.m4", 'elif test "x$OPENJDK_TARGET_OS" =
 PYEOF
 
 # ================= 5. 物理清剿 glibc =================
-echo "🔧 清剿所有 glibc 残留..."
+echo "🔧 清剿 glibc 残留..."
 sed -i '/#error "glibc too old (< 2.3.2)"/d' src/hotspot/os/linux/os_linux.cpp
 
 python3 - << 'PYEOF'
@@ -95,8 +99,7 @@ if p2.exists():
     p2.write_text(text2, encoding="utf-8")
 PYEOF
 
-find src/hotspot \( -name "forbiddenFunctions*.hpp" -o -name "cstdlib.hpp" \) -exec sed -i -E 's/NOT_AIX\(noexcept\)//g; s/,[[:space:]]*noexcept[[:space:]]*,/, ,/g; s/,[[:space:]]*noexcept[[:space:]]*\)/, )/g' {} +
-
+# 注入 _Nonnull 欺骗宏
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #define _Nonnull
@@ -114,7 +117,6 @@ echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
 
-# 🔥 核心修复：通过 BUILD_CFLAGS 强制注入 64 位宏，防止 buildjdk 选错汇编分支
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
@@ -150,6 +152,7 @@ bash ./configure \
   --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
   --with-extra-cflags="-DLE_STANDALONE" \
   --with-extra-cxxflags="-DLE_STANDALONE" \
+  --with-extra-ldflags="-Wl,--undefined-version" \
   --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
   --with-freetype-lib="${FREETYPE_DIR}/lib" \
   --x-libraries="${DEPS_LIB_DIR}" \
@@ -168,16 +171,14 @@ fi
 # ================= 7. Make =================
 cd "./build/${TARGET}" || exit 1
 
-# 🔥 终极清洗：直接对 configure 生成的 spec.gmk 动刀，删掉 -lpthread 和 -lrt
 if [ -f "spec.gmk" ]; then
-  echo "🧹 清理 spec.gmk 中的 -lpthread, -lrt 及无用 Clang 参数..."
+  echo "🧹 清洗 spec.gmk 残留..."
   sed -i 's/-lpthread//g; s/-lrt//g' spec.gmk
   sed -i 's/-flimit-debug-info//g; s/-mllvm [^ ]*//g; s/-mstack-alignment=16//g; s/-inlinehint-threshold=100000//g' spec.gmk
 fi
 
 echo "🚀 开启编译..."
 make_code=0
-# 🔥 核心修复：去掉了所有空变量覆盖 (NM=, OBJCOPY= 等)，让 spec.gmk 自己生效
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   make JOBS=6 images \
   BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
