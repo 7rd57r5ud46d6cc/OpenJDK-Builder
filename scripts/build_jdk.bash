@@ -26,47 +26,48 @@ if [ -f "$PATCH_FILE" ]; then
     sed -i 's/\r$//' "$PATCH_FILE"
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
-
 echo "🧹 清理补丁产生的 .rej 残留..."
 find . -name "*.rej" -delete
 
-# ================= 4. Python 终极外科手术 (安全空宏与依赖处理) =================
-echo "🔧 执行 Python 外科手术 (安全宏覆盖与屏蔽)..."
+# ================= 4. Python 终极外科手术 =================
+echo "🔧 执行 Python 外科手术..."
 python3 - << 'PYEOF'
 from pathlib import Path
+import re
 
 def safe_replace(path, old, new):
     p = Path(path)
-    if not p.exists(): return
+    if not p.exists():
+        return
     content = p.read_text(encoding="utf-8")
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 🔥 核心修复 1：在 compilerWarnings.hpp 顶部安全重定义宏，彻底避免多行正则的破坏
+# 1. 安全覆盖 compilerWarnings.hpp：直接在原文件里把宏改成空的，不用正则乱啃
 p_compiler = Path("src/hotspot/share/utilities/compilerWarnings.hpp")
 if p_compiler.exists():
     text = p_compiler.read_text(encoding="utf-8")
-    safe_header = """
-#if defined(__ANDROID__)
-#undef FORBID_C_FUNCTION
-#undef FORBID_IMPORTED_C_FUNCTION
-#undef FORBID_IMPORTED_NORETURN_C_FUNCTION
-#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)
-#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)
-#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)
-#endif
-"""
-    if "#undef FORBID_C_FUNCTION" not in text:
-        p_compiler.write_text(safe_header + text, encoding="utf-8")
+    text = text.replace(
+        "#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)",
+        "#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative) /* Android disable */"
+    )
+    # 强制覆盖掉原本复杂的宏定义，防止它被展开
+    text = re.sub(r'#define FORBID_C_FUNCTION\(.*?\n', '#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
+    text = re.sub(r'#define FORBID_IMPORTED_C_FUNCTION\(.*?\n', '#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
+    text = re.sub(r'#define FORBID_IMPORTED_NORETURN_C_FUNCTION\(.*?\n', '#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)\n', text)
+    p_compiler.write_text(text, encoding="utf-8")
 
-# 注释掉 globalDefinitions.hpp 里的引用
+# 2. 屏蔽 forbiddenFunctions.hpp
 p_gd = Path("src/hotspot/share/utilities/globalDefinitions.hpp")
 if p_gd.exists():
     gd_text = p_gd.read_text(encoding="utf-8")
     if '#include "utilities/forbiddenFunctions.hpp"' in gd_text:
-        p_gd.write_text(gd_text.replace('#include "utilities/forbiddenFunctions.hpp"', '// #include "utilities/forbiddenFunctions.hpp"'), encoding="utf-8")
+        p_gd.write_text(
+            gd_text.replace('#include "utilities/forbiddenFunctions.hpp"', '// #include "utilities/forbiddenFunctions.hpp"'),
+            encoding="utf-8",
+        )
 
-# 修复 ELF 宏自引用
+# 3. 修复 ELF 宏
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
 if p_elf.exists():
     elf_text = p_elf.read_text(encoding="utf-8")
@@ -78,18 +79,16 @@ if p_elf.exists():
 #define ELF64_ST_TYPE(x) ((x) & 0xf)
 #else
 #define ELF_ST_TYPE ELF64_ST_TYPE
-#endif
-"""
+#endif"""
     if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
         p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
 
-# 修复 m4 与依赖
+# 4. 清理库依赖
 safe_replace(
     "make/autoconf/libraries.m4",
     'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
-    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"'
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"',
 )
-
 p_lib = Path("make/autoconf/libraries.m4")
 if p_lib.exists():
     lib_text = p_lib.read_text(encoding="utf-8")
@@ -101,7 +100,7 @@ safe_replace("make/autoconf/flags.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux
 safe_replace("make/autoconf/jdk-options.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jvm-features.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then')
 
-# 🔥 物理清剿 glibc (直接通过文件读写，不依赖 sed 匹配空格)
+# 5. 物理清剿 glibc
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
@@ -120,12 +119,12 @@ if p2.exists():
     p2.write_text(text2, encoding="utf-8")
 PYEOF
 
-# ================= 5. Configure =================
+# ================= 5. Configure (剥离所有括号宏) =================
 echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
 
-# 🔥 核心修复 2：不再往源码里插 #include 处理 _Nonnull，而是直接通过 CFLAGS 注入空宏定义！
+# 🔥 核心修复 1：去掉所有带括号的宏，只保留无参数前缀
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
@@ -156,8 +155,8 @@ bash ./configure \
   --with-native-debug-symbols=none \
   --with-devkit="${NDK_TOOLCHAIN}" \
   --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
-  --with-extra-cflags="-DLE_STANDALONE -D_Nonnull= -D_Nullable= -D__nonnull(x)= -D__nullable= -D_Nullable_result=" \
-  --with-extra-cxxflags="-DLE_STANDALONE -D_Nonnull= -D_Nullable= -D__nonnull(x)= -D__nullable= -D_Nullable_result=" \
+  --with-extra-cflags="-DLE_STANDALONE -D_Nonnull= -D_Nullable= -D_Nullable_result=" \
+  --with-extra-cxxflags="-DLE_STANDALONE -D_Nonnull= -D_Nullable= -D_Nullable_result=" \
   --with-extra-ldflags="-Wl,--undefined-version" \
   --with-freetype-include="${FREETYPE_DIR}/include/freetype2" \
   --with-freetype-lib="${FREETYPE_DIR}/lib" \
@@ -189,15 +188,20 @@ env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
   BUILD_CXX="${BUILD_CXX} -m64 -D_LP64 -DAMD64" || make_code=$?
 
-# 🔥 核心修复 3：失败时自动打印 failure-logs
+# 🔥 核心修复 2：加强版 failure-logs 打印
 if [ "$make_code" -ne 0 ]; then
   echo "❌ Build failure, exited with code ${make_code}."
+  echo "=========== FAILURE LOGS ==========="
   if [ -d "make-support/failure-logs" ]; then
-    echo "=========== FAILURE LOGS ==========="
-    find make-support/failure-logs -type f | head -n 5 | while read log_file; do
-      echo "--- $log_file ---"
-      cat "$log_file"
+    ls -la make-support/failure-logs/
+    for log_file in make-support/failure-logs/*; do
+      if [ -f "$log_file" ]; then
+        echo "--- $log_file ---"
+        cat "$log_file"
+      fi
     done
+  else
+    echo "(no make-support/failure-logs directory found)"
   fi
   exit "$make_code"
 fi
