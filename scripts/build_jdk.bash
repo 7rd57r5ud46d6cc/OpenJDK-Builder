@@ -27,30 +27,24 @@ if [ -f "$PATCH_FILE" ]; then
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
 
-# ================= 4. 采用精准 sed / Python 合入缺失逻辑 =================
+# ================= 4. 采用 Python 精准合入 .rej 缺失的逻辑 =================
 echo "🔧 精准修复配置与宏定义..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
-def safe_replace(path, old, new, desc=""):
-    p = Path(path)
-    if not p.exists():
-        print(f"⚠️ 找不到文件: {path}")
-        return
+def replace_once(path_str, old, new):
+    p = Path(path_str)
+    if not p.exists(): return
     content = p.read_text(encoding="utf-8")
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
-        print(f"✅ 成功替换: {desc}")
 
 # 1. 修复 -lpthread 和 -lrt 注入 (Bionic 自带)
-safe_replace(
+replace_once(
     "make/autoconf/libraries.m4",
     'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
-    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"',
-    "修复 LIBPTHREAD"
+    'if test "x$OPENJDK_TARGET_OS" != "xwindows" && test "x$OPENJDK_TARGET_OS" != "xandroid"; then\n    LIBPTHREAD="-lpthread"'
 )
-# 移除 librt
-safe_replace("make/autoconf/libraries.m4", "-lrt", "", "移除 -lrt")
 
 # 2. 修复 ELF 宏自引用循环
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
@@ -67,30 +61,29 @@ if p_elf.exists():
 #endif"""
     if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
         p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
-        print("✅ 修复 ELF_ST_TYPE 宏循环")
 
 # 3. 补全 m4 缺失逻辑
-safe_replace(
+replace_once(
     "make/autoconf/flags-ldflags.m4",
     'if test "x$OPENJDK_TARGET_OS" != xmacosx; then',
     'if test "x$OPENJDK_TARGET_OS" != xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then'
 )
-safe_replace(
+replace_once(
     "make/autoconf/flags-ldflags.m4",
     'if test "x$OPENJDK_TARGET_OS" = xmacosx; then',
     'if test "x$OPENJDK_TARGET_OS" = xmacosx && test "x$OPENJDK_TARGET_OS" != xandroid; then'
 )
-safe_replace(
+replace_once(
     "make/autoconf/flags.m4",
     'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
     'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then'
 )
-safe_replace(
+replace_once(
     "make/autoconf/jdk-options.m4",
     'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
     'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then'
 )
-safe_replace(
+replace_once(
     "make/autoconf/jvm-features.m4",
     'elif test "x$OPENJDK_TARGET_OS" = xlinux; then',
     'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then'
@@ -168,14 +161,16 @@ echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
 
+# 🔥 核心修复：绝对路径写死 OBJCOPY，且禁用 native debug symbols
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
-  AR="${AR}" \
-  STRIP="${STRIP}" \
-  NM="${NM}" \
-  OBJCOPY="${OBJCOPY}" \
-  OBJDUMP="${OBJDUMP}" \
+  AR="${NDK_TOOLCHAIN}/bin/llvm-ar" \
+  STRIP="${NDK_TOOLCHAIN}/bin/llvm-strip" \
+  NM="${NDK_TOOLCHAIN}/bin/llvm-nm" \
+  OBJCOPY="${NDK_TOOLCHAIN}/bin/llvm-objcopy" \
+  OBJDUMP="${NDK_TOOLCHAIN}/bin/llvm-objdump" \
+  RANLIB="${NDK_TOOLCHAIN}/bin/llvm-ranlib" \
   --build="x86_64-pc-linux-gnu" \
   --openjdk-target="${TARGET}" \
   --with-version-pre="ea" \
@@ -195,7 +190,7 @@ bash ./configure \
   --disable-warnings-as-errors \
   --enable-headless-only=yes \
   --with-debug-level=release \
-  --with-native-debug-symbols-level=1 \
+  --with-native-debug-symbols=none \
   --with-devkit="${NDK_TOOLCHAIN}" \
   --with-sysroot="${NDK_TOOLCHAIN}/sysroot" \
   --with-extra-cflags="-DLE_STANDALONE" \
@@ -223,7 +218,6 @@ fi
 
 echo "🚀 开启编译..."
 make_code=0
-# 🔥 强行给宿主机编译器加上 64 位宏，解决 x86 内联汇编非法约束
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   make JOBS=6 images \
   BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
