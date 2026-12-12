@@ -19,7 +19,7 @@ echo "🔥 克隆 JDK 28 (jdk-28+6)..."
 git clone -b jdk-28+6 --depth 1 https://github.com/openjdk/jdk.git openjdk
 cd "${CURRENT_DIR}/openjdk" || exit 1
 
-# ================= 3. 打补丁 =================
+# ================= 3. 打补丁并清理 .rej =================
 echo "🔧 应用原版补丁..."
 PATCH_FILE="${CURRENT_DIR}/patches/28/android.diff"
 if [ -f "$PATCH_FILE" ]; then
@@ -27,8 +27,11 @@ if [ -f "$PATCH_FILE" ]; then
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
 
-# ================= 4. Python 终极外科手术（安全注入宏与依赖清除） =================
-echo "🔧 执行 Python 外科手术 (屏蔽冲突、注入 64 位宏)..."
+echo "🧹 清理补丁产生的 .rej 残留..."
+find . -name "*.rej" -delete
+
+# ================= 4. Python 终极源头手术 =================
+echo "🔧 执行 Python 外科手术 (彻底禁用宏检查与屏蔽)..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
@@ -39,31 +42,31 @@ def safe_replace(path, old, new):
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 1. 屏蔽 forbiddenFunctions 的引用
+# 🔥 核心修复：在源头 compilerWarnings.hpp 彻底把这三个宏置空
+p_compiler = Path("src/hotspot/share/utilities/compilerWarnings.hpp")
+if p_compiler.exists():
+    text = p_compiler.read_text(encoding="utf-8")
+    guard = """
+#if defined(__ANDROID__)
+#undef FORBID_C_FUNCTION
+#undef FORBID_IMPORTED_C_FUNCTION
+#undef FORBID_IMPORTED_NORETURN_C_FUNCTION
+#define FORBID_C_FUNCTION(...)
+#define FORBID_IMPORTED_C_FUNCTION(...)
+#define FORBID_IMPORTED_NORETURN_C_FUNCTION(...)
+#endif
+"""
+    if "#undef FORBID_C_FUNCTION" not in text:
+        p_compiler.write_text(guard + text, encoding="utf-8")
+
+# 注释掉 globalDefinitions.hpp 里的引用
 p_gd = Path("src/hotspot/share/utilities/globalDefinitions.hpp")
 if p_gd.exists():
     gd_text = p_gd.read_text(encoding="utf-8")
     if '#include "utilities/forbiddenFunctions.hpp"' in gd_text:
         p_gd.write_text(gd_text.replace('#include "utilities/forbiddenFunctions.hpp"', '// #include "utilities/forbiddenFunctions.hpp"'), encoding="utf-8")
 
-# 2. 在 cstdlib.hpp 顶部插入空宏保护
-p_cstdlib = Path("src/hotspot/share/cppstdlib/cstdlib.hpp")
-if p_cstdlib.exists():
-    text = p_cstdlib.read_text(encoding="utf-8")
-    guard_macros = """#ifndef FORBID_C_FUNCTION
-#define FORBID_C_FUNCTION(Signature, Noexcept, Alternative)
-#endif
-#ifndef FORBID_IMPORTED_C_FUNCTION
-#define FORBID_IMPORTED_C_FUNCTION(Signature, Noexcept, Alternative)
-#endif
-#ifndef FORBID_IMPORTED_NORETURN_C_FUNCTION
-#define FORBID_IMPORTED_NORETURN_C_FUNCTION(Signature, Noexcept, Alternative)
-#endif
-"""
-    if "#ifndef FORBID_C_FUNCTION" not in text[:200]:
-        p_cstdlib.write_text(guard_macros + text, encoding="utf-8")
-
-# 3. 修复 ELF 宏自引用
+# 修复 ELF 宏自引用
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
 if p_elf.exists():
     elf_text = p_elf.read_text(encoding="utf-8")
@@ -80,7 +83,7 @@ if p_elf.exists():
     if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
         p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
 
-# 4. 安全注入 _Nonnull 欺骗头文件
+# 注入 _Nonnull 欺骗头文件
 fix_hpp = Path("/tmp/android_fix.hpp")
 fix_hpp.write_text("""#ifdef __ANDROID__
 #define _Nonnull
@@ -98,7 +101,7 @@ for f in ["src/hotspot/os/linux/os_linux.cpp", "src/hotspot/os/posix/os_posix.cp
         if '#include "/tmp/android_fix.hpp"' not in content:
             p.write_text('#include "/tmp/android_fix.hpp"\n' + content, encoding="utf-8")
 
-# 5. 修复 m4 与依赖
+# 修复 m4 与依赖
 safe_replace(
     "make/autoconf/libraries.m4",
     'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
@@ -116,7 +119,7 @@ safe_replace("make/autoconf/flags.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux
 safe_replace("make/autoconf/jdk-options.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jvm-features.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then')
 
-# 6. 物理清剿 glibc
+# 物理清剿 glibc
 p = Path("src/hotspot/os/linux/os_linux.cpp")
 if p.exists():
     text = p.read_text(encoding="utf-8")
@@ -198,7 +201,7 @@ fi
 
 echo "🚀 开启编译..."
 make_code=0
-# 🔥 关键修复：在 make 阶段传入 64 位宏，强行修正宿主机 buildjdk 的汇编约束
+# 强行指定 64 位宏给宿主机 buildjdk
 env -u CFLAGS -u CXXFLAGS -u LDFLAGS -u CPPFLAGS \
   make JOBS=6 images \
   BUILD_CC="${BUILD_CC} -m64 -D_LP64 -DAMD64" \
