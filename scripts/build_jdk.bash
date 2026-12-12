@@ -27,8 +27,8 @@ if [ -f "$PATCH_FILE" ]; then
     patch -p1 -F3 --forward --no-backup-if-mismatch < "$PATCH_FILE" || true
 fi
 
-# ================= 4. 修复 m4 配置 (不再动 forbiddenFunctions) =================
-echo "🔧 修复配置..."
+# ================= 4. 终极手术：扫清目标机 Bionic 异常冲突与 m4 缺失 =================
+echo "🔧 精准修复 .m4 与目标机 noexcept 冲突..."
 python3 - << 'PYEOF'
 from pathlib import Path
 
@@ -39,7 +39,24 @@ def safe_replace(path, old, new):
     if old in content and new not in content:
         p.write_text(content.replace(old, new, 1), encoding="utf-8")
 
-# 清理 libpthread 和 librt
+# 🔥 核心修复 1：直接干掉 forbiddenFunctions 和 cstdlib 里的 noexcept！
+# 为了让宏参数不缺失，我们将 "NOT_AIX(noexcept)" 替换为空，", noexcept," 替换为 ", ," 
+files_to_fix = [
+    "src/hotspot/share/utilities/forbiddenFunctions.hpp",
+    "src/hotspot/os/posix/forbiddenFunctions_posix.hpp",
+    "src/hotspot/share/cppstdlib/cstdlib.hpp"
+]
+for f in files_to_fix:
+    p = Path(f)
+    if p.exists():
+        text = p.read_text(encoding="utf-8")
+        text = text.replace("NOT_AIX(noexcept)", "")
+        text = text.replace(" noexcept,", ",")
+        text = text.replace("noexcept,", ",")
+        text = text.replace(", noexcept)", ", )")
+        p.write_text(text, encoding="utf-8")
+
+# 修复 libpthread 和 librt
 safe_replace(
     "make/autoconf/libraries.m4",
     'if test "x$OPENJDK_TARGET_OS" != "xwindows"; then\n    LIBPTHREAD="-lpthread"',
@@ -70,7 +87,7 @@ if p_lib.exists():
         lib_text = lib_text.replace(k, k.replace("=true", "=false"))
     p_lib.write_text(lib_text, encoding="utf-8")
 
-# m4 补全
+# m4 缺失补全
 safe_replace("make/autoconf/flags.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jdk-options.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux || test "x$OPENJDK_TARGET_OS" = xandroid; then')
 safe_replace("make/autoconf/jvm-features.m4", 'elif test "x$OPENJDK_TARGET_OS" = xlinux; then', 'elif test "x$OPENJDK_TARGET_OS" = xlinux && test "x$OPENJDK_TARGET_OS_ENV" != xandroid; then')
@@ -99,7 +116,6 @@ if p2.exists():
     p2.write_text(text2, encoding="utf-8")
 PYEOF
 
-# 注入 _Nonnull 欺骗宏
 cat << 'EOC' > /tmp/android_fix.hpp
 #ifdef __ANDROID__
 #define _Nonnull
