@@ -82,21 +82,21 @@ if p_lib.exists():
         lib_text = lib_text.replace(k, k.replace("=true", "=false"))
     p_lib.write_text(lib_text, encoding="utf-8")
 
+# 🔥 核心修复：彻底斩断 ELF_ST_TYPE 的双向宏展开循环
 p_elf = Path("src/hotspot/share/utilities/elfFile.hpp")
 if p_elf.exists():
     elf_text = p_elf.read_text(encoding="utf-8")
-    target_line = "#define ELF_ST_TYPE ELF64_ST_TYPE"
-    guard_block = """#if defined(__ANDROID__) && defined(ELF_ST_TYPE)
+    old_macro = "#define ELF_ST_TYPE ELF64_ST_TYPE"
+    new_macro = """#ifdef __ANDROID__
 #undef ELF_ST_TYPE
-#endif
-#ifndef ELF64_ST_TYPE
-#define ELF64_ST_TYPE(x) (((x) >> 0) & 0xf)
-#endif
-#ifndef ELF_ST_TYPE
+#undef ELF64_ST_TYPE
+#define ELF_ST_TYPE(x) ((x) & 0xf)
+#define ELF64_ST_TYPE(x) ((x) & 0xf)
+#else
 #define ELF_ST_TYPE ELF64_ST_TYPE
 #endif"""
-    if target_line in elf_text and guard_block not in elf_text:
-        p_elf.write_text(elf_text.replace(target_line, guard_block, 1), encoding="utf-8")
+    if old_macro in elf_text and "#undef ELF64_ST_TYPE" not in elf_text:
+        p_elf.write_text(elf_text.replace(old_macro, new_macro, 1), encoding="utf-8")
 PYEOF
 
 # ================= 5. 物理清剿 glibc =================
@@ -168,17 +168,16 @@ echo "⚙️ 开始 Configure..."
 FREETYPE_DIR="${CURRENT_DIR}/freetype/build"
 error_code=0
 
+# 🔥 核心修复：去掉了 CC, CXX, RANLIB，保留关键交叉编译变量与 BUILD 工具
 bash ./configure \
   BUILD_CC="${BUILD_CC}" \
   BUILD_CXX="${BUILD_CXX}" \
-  CC="${CC}" \
-  CXX="${CXX}" \
   AR="${AR}" \
   STRIP="${STRIP}" \
   NM="${NM}" \
   OBJCOPY="${OBJCOPY}" \
   OBJDUMP="${OBJDUMP}" \
-  RANLIB="${RANLIB}" \
+  --build="x86_64-pc-linux-gnu" \
   --openjdk-target="${TARGET}" \
   --with-version-pre="ea" \
   --with-vendor-name="OpenJDK" \
